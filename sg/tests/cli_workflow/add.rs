@@ -2052,3 +2052,58 @@ fn a_repository_path_that_is_not_utf8_is_refused_by_name() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+/// `GIT_LFS_SKIP_SMUDGE=1` makes Git LFS write pointer files instead of
+/// content. A baseline built under it must not be handed to a later `add`
+/// that runs without it, and `doctor` still reports base-commit oids.
+#[test]
+fn lfs_skip_smudge_gets_its_own_baseline() {
+    let fixture = Fixture::new();
+    let doctor = fixture
+        .command()
+        .env_remove("SIMGIT_POPULATE")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    success(&doctor);
+    let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    if doctor["cow_supported"] != true {
+        eprintln!("skipped: no backend here uses a baseline");
+        return;
+    }
+    for (branch, skip) in [("agent/pointers", true), ("agent/content", false)] {
+        let mut command = fixture.command();
+        command.env_remove("SIMGIT_POPULATE");
+        if skip {
+            command.env("GIT_LFS_SKIP_SMUDGE", "1");
+        } else {
+            command.env_remove("GIT_LFS_SKIP_SMUDGE");
+        }
+        success(
+            &command
+                .args(["add", branch, "--path"])
+                .arg(fixture.root.join(branch.replace('/', "-")))
+                .output()
+                .unwrap(),
+        );
+    }
+    let published = fs::read_dir(fixture.repo.join(".git/simgit/baselines"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("ready").is_file())
+        .count();
+    assert_eq!(published, 2, "one baseline per LFS smudge setting");
+
+    let doctor = fixture
+        .command()
+        .env_remove("SIMGIT_POPULATE")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    success(&doctor);
+    let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let head = rev_parse(&fixture.repo, "HEAD");
+    for oid in doctor["baseline_cache"]["retained"].as_array().unwrap() {
+        assert_eq!(oid.as_str().unwrap(), head, "{doctor}");
+    }
+}
