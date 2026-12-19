@@ -191,6 +191,9 @@ source repository is allowed but warned about on stderr: it becomes untracked
 clutter in `git status` and `git clean` can delete it, so pass a path outside
 the repository or set `SIMGIT_WORKTREE_ROOT`.
 
+Worktree and repository paths must be valid UTF-8, because `--json` reports
+them as JSON strings. Any other path is refused before anything is created.
+
 `add` creates a branch, so it refuses one that already exists and names the two
 commands that get a worktree for it. `simgit add --attach <branch>` checks the
 existing branch out at its current commit in a new worktree, with the same

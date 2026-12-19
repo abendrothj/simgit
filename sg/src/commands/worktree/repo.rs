@@ -171,7 +171,13 @@ pub(super) fn working_tree_at(path: &Path) -> Result<(PathBuf, PathBuf)> {
             "--git-common-dir",
         ],
     )
-    .context("not in a Git working tree")?;
+    .map_err(|error| {
+        if error.is::<NonUtf8Path>() {
+            error
+        } else {
+            error.context("not in a Git working tree")
+        }
+    })?;
     let mut lines = found.lines();
     let (Some(top_level), Some(common)) = (lines.next(), lines.next()) else {
         bail!("not in a Git working tree: git rev-parse printed {found:?}");
@@ -275,6 +281,25 @@ fn find_main_worktree(top_level: &Path, common_git_dir: &Path) -> PathBuf {
     }
 }
 
+/// A path that is not valid UTF-8. `--json` reports paths as JSON strings,
+/// which cannot carry such bytes, so simgit refuses these paths outright.
+#[derive(Debug)]
+pub(super) struct NonUtf8Path(pub(super) String);
+
+impl std::fmt::Display for NonUtf8Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "simgit needs paths that are valid UTF-8: {}", self.0)
+    }
+}
+
+impl std::error::Error for NonUtf8Path {}
+
+/// `path` as text, or a `NonUtf8Path` error naming it.
+pub(super) fn utf8_path(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| NonUtf8Path(path.to_string_lossy().into_owned()).into())
+}
+
 pub(super) fn git_path_output<const N: usize>(path: &Path, args: [&str; N]) -> Result<String> {
     let output = git_command_at(path)?
         .args(args)
@@ -283,7 +308,10 @@ pub(super) fn git_path_output<const N: usize>(path: &Path, args: [&str; N]) -> R
     if !output.status.success() {
         return Err(git_failure("git rev-parse", &output));
     }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    let text = String::from_utf8(output.stdout).map_err(|error| {
+        NonUtf8Path(String::from_utf8_lossy(error.as_bytes()).trim().to_owned())
+    })?;
+    Ok(text.trim().to_owned())
 }
 
 /// Resolves `base` as the caller sees it, so `HEAD` and `HEAD~1` mean the

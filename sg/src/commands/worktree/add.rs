@@ -10,7 +10,7 @@ use super::remove::{remove_worktree_force, teardown_worktree};
 use super::repo::{
     canonical_path, default_worktree_path, discover_repo, enclosing_working_tree, git_command_at,
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
-    resolve_commit, run_command, run_git_at,
+    resolve_commit, run_command, run_git_at, utf8_path,
 };
 use super::{
     cow, emit, index, overlay, shell_quote, Caller, PopulateMode, RepoContext, WorktreeAdd,
@@ -124,6 +124,7 @@ pub(super) fn create_worktree(
         Some(path) => path,
         None => default_worktree_path(repo, &path_label)?,
     }));
+    utf8_path(&target)?;
 
     // One allocation at a time per destination. Two `add --path <same>` runs
     // interleaving through `git worktree add` both used to succeed, leaving

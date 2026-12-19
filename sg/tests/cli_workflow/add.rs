@@ -1806,3 +1806,66 @@ fn an_allocation_waiting_for_a_baseline_build_says_so() {
     success(&first.wait_with_output().unwrap());
     success(&second.wait_with_output().unwrap());
 }
+
+/// `--json` reports paths as JSON strings, which cannot carry bytes that are
+/// not UTF-8, so such a path is refused before anything is created. It used
+/// to fail half-way on Linux, leaving a registered worktree, a new branch and
+/// a stale allocation lock behind.
+#[test]
+fn add_refuses_a_path_that_is_not_utf8_before_creating_anything() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let mut bytes = fixture.root.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"/wt-\xff");
+    let target = std::ffi::OsStr::from_bytes(&bytes);
+    let output = fixture
+        .command()
+        .args(["add", "agent/bytes", "--path"])
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(complaint.contains("UTF-8"), "unclear refusal: {complaint}");
+    assert!(!branch_exists(&fixture.repo, "agent/bytes"));
+    let registered = git_stdout(&fixture.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        registered.matches("worktree ").count(),
+        1,
+        "nothing but the main checkout may be registered: {registered}"
+    );
+}
+
+/// A repository whose own path is not UTF-8 is refused with that reason, not
+/// as "not in a Git working tree". Linux only: APFS rejects such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_path_that_is_not_utf8_is_refused_by_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = std::env::temp_dir().join(format!("simgit-bytes-{}", uuid::Uuid::new_v4()));
+    let mut bytes = root.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"/repo-\xfe");
+    let repo = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test User"]);
+    fs::write(repo.join("f"), "f\n").unwrap();
+    git(&repo, &["add", "f"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+        .current_dir(&repo)
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .args(["add", "agent/x"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        complaint.contains("UTF-8") && !complaint.contains("not in a Git working tree"),
+        "unclear refusal: {complaint}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
