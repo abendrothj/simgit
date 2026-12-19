@@ -517,10 +517,11 @@ fn configure_sparse(target: &Path, sparse: &[String]) -> Result<()> {
 /// Rewrite the index in sparse format: one entry per collapsed directory
 /// rather than one per path outside the cone. On a 100k-path tree that is the
 /// difference between a 7.9 MiB index per worktree and 0.8 MiB.
+///
+/// `--sparse-index` records `index.sparse` in this worktree's own config; a
+/// plain `git config` here would write the shared repository config instead.
 fn reapply_sparse(target: &Path) -> Result<()> {
-    run_git_at(target, ["config", "index.sparse", "true"])
-        .context("enable the sparse index for this worktree")?;
-    run_git_at(target, ["sparse-checkout", "reapply"])
+    run_git_at(target, ["sparse-checkout", "reapply", "--sparse-index"])
         .context("apply sparse patterns to the worktree index")
 }
 

@@ -419,6 +419,70 @@ fn sparse_worktrees_check_out_only_the_requested_directories() {
 }
 
 #[test]
+fn sparse_index_setting_stays_in_its_worktree() {
+    // A linked worktree shares the repository's config file, so a plain
+    // `git config index.sparse true` there silently changes the main checkout
+    // and every other worktree. The sparse index must be scoped to the one
+    // worktree that asked for it.
+    let root = std::env::temp_dir().join(format!("simgit-sparse-scope-{}", uuid::Uuid::new_v4()));
+    let repo = root.join("repo");
+    for area in ["alpha", "beta"] {
+        fs::create_dir_all(repo.join(area)).unwrap();
+        fs::write(repo.join(area).join("f.txt"), format!("{area}\n")).unwrap();
+    }
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test User"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+
+    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+        .current_dir(&repo)
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env("SIMGIT_POPULATE", "checkout")
+        .args(["add", "agent/scoped", "--sparse", "alpha"])
+        .output()
+        .unwrap();
+    success(&output);
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let worktree = std::path::PathBuf::from(printed.lines().last().unwrap().trim());
+
+    let shared = isolated("git")
+        .args(["config", "--file"])
+        .arg(repo.join(".git/config"))
+        .args(["--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert!(
+        shared.stdout.is_empty(),
+        "index.sparse leaked into the shared repository config: {}",
+        String::from_utf8_lossy(&shared.stdout)
+    );
+    let main = isolated("git")
+        .current_dir(&repo)
+        .args(["config", "--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert!(
+        main.stdout.is_empty(),
+        "the main checkout must not see index.sparse"
+    );
+
+    let scoped = isolated("git")
+        .current_dir(&worktree)
+        .args(["config", "--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(scoped.stdout).unwrap(),
+        "true\n",
+        "the sparse worktree itself must still use the sparse index"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn overlapping_sparse_cones_allocate_clean_worktrees() {
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.repo.join("alpha/sub")).unwrap();
