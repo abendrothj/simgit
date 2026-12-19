@@ -191,6 +191,9 @@ source repository is allowed but warned about on stderr: it becomes untracked
 clutter in `git status` and `git clean` can delete it, so pass a path outside
 the repository or set `SIMGIT_WORKTREE_ROOT`.
 
+Worktree and repository paths must be valid UTF-8, because `--json` reports
+them as JSON strings. Any other path is refused before anything is created.
+
 `add` creates a branch, so it refuses one that already exists and names the two
 commands that get a worktree for it. `simgit add --attach <branch>` checks the
 existing branch out at its current commit in a new worktree, with the same
@@ -308,6 +311,16 @@ that `list` and `add --json` report in `mode`: `reflink` yields `cow-clone`,
 requires `fuse-overlayfs`, so it is Linux-only and fails outright on macOS
 rather than falling back.
 
+Whatever the backend, `add` runs the repository's `post-checkout` hook once
+the directory is filled, as `git worktree add` does: from the new worktree,
+with a null old HEAD, the new HEAD and the branch flag, and with the variables
+that name a repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the
+rest of `git rev-parse --local-env-vars`) cleared. `core.hooksPath` is honoured,
+`/dev/null` included, and a hook file without a `#!` line runs with `/bin/sh`.
+Hooks defined in config (`hook.<name>.event`) run through `git hook run`,
+which exports the worktree's `GIT_DIR` to them. A failing hook fails the
+allocation but keeps the worktree, unlocked.
+
 On APFS, cloning a directory stalls every `rename(2)` on the volume until the
 clone finishes, about 0.36 s for 50,000 files, and Git commits refs and
 indexes by renaming. Parallel allocations of a large tree on one APFS volume
@@ -422,7 +435,7 @@ The branch claims (`.git/simgit/claims/branches/`), the path claims
 are never deleted, so the kernel releases them when the process exits, however
 it exits, and a killed allocator leaves no claim to take over. Nothing deletes
 those files, `prune` included, so one empty claim file stays for every branch,
-every path and every baseline commit ever claimed. Deleting one would break
+every path and every baseline (commit and checkout settings) ever claimed. Deleting one would break
 the exclusion it provides: a process that had opened it but not yet locked it would lock the
 deleted file while the next allocator created and locked a new one, and both
 would proceed. Allocations for
@@ -583,8 +596,20 @@ holds for an older fetch ref, `refs/simgit/fetch/<uuid>`: delete it with
 `git update-ref -d`. And it reclaims the baseline cache, reporting what that cache still costs in both
 formats (`retained_bytes` in JSON).
 
-One baseline is materialized per distinct base commit, so branching from several
-commits costs one full tree each until pruned. Plain `prune` drops a baseline
+One baseline is materialized per distinct base commit and set of checkout
+settings, so branching from several commits costs one full tree each until
+pruned. The settings are those that change what a checkout writes but are not
+in the commit: `core.autocrlf`, `core.eol`, `core.symlinks`,
+`core.checkRoundtripEncoding`, `core.attributesFile`, every `filter.*` and
+`lfs.*` key, the contents of `.git/info/attributes`, the global attributes file
+and `gitattributes` under `/etc`, `/usr/local/etc` and `/opt/homebrew/etc`, and
+the `GIT_LFS_SKIP_SMUDGE` and `GIT_ATTR_NOSYSTEM` variables. Changing any of
+them builds a new baseline instead of reusing one checked out under the old
+settings; the old one ages out like any other. A filter whose output changes
+while its configuration does not, or a system attributes file under another
+prefix, is not noticed: run `prune --all` after changing one. `retained` and
+`pruned` name each baseline by its base commit, so one commit can appear more
+than once. Plain `prune` drops a baseline
 once it has gone unused for seven days, or as soon as no ref and no detached
 worktree HEAD reaches its commit any more — the leftover of a rebase and
 force-push, or of a deleted branch, which only an explicit object id could ask

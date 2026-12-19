@@ -1,5 +1,5 @@
 use super::locks::{process_alive, temp_owner, BaselineBuildClaim};
-use super::repo::{run_command, state_dir};
+use super::repo::{git_failure, run_command, state_dir};
 use super::RepoContext;
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -221,7 +221,8 @@ fn is_published(final_dir: &Path) -> bool {
 /// mutated, and only `prune`, holding the lock exclusively, removes one.
 pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseline> {
     let root = state_dir(&repo.common_git_dir).join("baselines");
-    let final_dir = root.join(commit);
+    let name = baseline_name(repo, commit)?;
+    let final_dir = root.join(&name);
     let final_tree = final_dir.join("tree");
 
     let lock = BaselineCacheLock::shared(&repo.common_git_dir)?;
@@ -240,7 +241,7 @@ pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseli
 
     // Build once: whoever holds the claim builds, and those waiting behind it
     // find the published baseline when they get it.
-    let _build = BaselineBuildClaim::acquire(repo, commit)?;
+    let _build = BaselineBuildClaim::acquire(repo, &name, commit)?;
     let lock = BaselineCacheLock::shared(&repo.common_git_dir)?;
     if is_published(&final_dir) {
         return reuse_published(&final_dir, final_tree, lock);
@@ -248,7 +249,7 @@ pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseli
     drop(lock);
 
     fs::create_dir_all(&root)?;
-    let temporary = root.join(format!(".{commit}.{}", Uuid::new_v4()));
+    let temporary = root.join(format!(".{name}.{}", Uuid::new_v4()));
     let cache = temporary.join("cache");
     let temporary_tree = cache.join("tree");
     let built = fs::create_dir_all(&temporary_tree)
@@ -285,6 +286,119 @@ pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseli
         tree: final_tree,
         _lock: lock,
     })
+}
+
+/// The cache name of `commit`'s baseline under the current checkout settings:
+/// `<commit>-<key>`. The commit pins the tree, but settings outside it change
+/// what `checkout-index` writes (filters, line endings, attributes files, Git
+/// LFS's skip switch), so a baseline built under one set must never be reused
+/// under another. A filter whose output changes while its config does not, or
+/// a system attributes file under another prefix, is not detected.
+pub(super) fn baseline_name(repo: &RepoContext, commit: &str) -> Result<String> {
+    use sha2::{Digest, Sha256};
+
+    // Read the way the build reads it: from the common git dir, not this
+    // worktree's own config.
+    let mut command = Command::new("git");
+    command
+        .current_dir(&repo.main_worktree)
+        .arg(format!("--git-dir={}", repo.common_git_dir.display()))
+        .args([
+            "config",
+            "-z",
+            "--get-regexp",
+            r"^(core\.(autocrlf|eol|symlinks|checkroundtripencoding|attributesfile)|filter\..*|lfs\..*)$",
+        ]);
+    let output = command.output().context("read checkout settings")?;
+    let settings = match output.status.code() {
+        Some(0) => output.stdout,
+        Some(1) => Vec::new(),
+        _ => return Err(git_failure("read checkout settings", &output)),
+    };
+
+    let mut hasher = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    field(b"simgit-checkout-settings-v1");
+    field(&settings);
+    for path in attributes_files(repo, &settings) {
+        field(path.as_os_str().as_encoded_bytes());
+        match fs::read(&path) {
+            Ok(contents) => field(&contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => field(b"\0absent"),
+            Err(error) => {
+                return Err(error).with_context(|| format!("read {}", path.display()));
+            }
+        }
+    }
+    for name in ["GIT_LFS_SKIP_SMUDGE", "GIT_ATTR_NOSYSTEM"] {
+        field(name.as_bytes());
+        match std::env::var_os(name) {
+            Some(value) => field(value.as_encoded_bytes()),
+            None => field(b"\0unset"),
+        }
+    }
+    let digest = hasher.finalize();
+    let key: String = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(format!("{commit}-{key}"))
+}
+
+/// Attribute files a checkout reads that are not in the tree: the
+/// repository's `info/attributes`, the global file, and the usual system
+/// locations. Git reports the system one only through `git var`, at the cost
+/// of another process, so the common prefixes are read instead.
+fn attributes_files(repo: &RepoContext, settings: &[u8]) -> Vec<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let configured = settings
+        .split(|&byte| byte == 0)
+        // `-z` prints each entry as `key\nvalue`; the last one set wins.
+        .rev()
+        .find_map(|entry| entry.strip_prefix(b"core.attributesfile\n"))
+        .map(|value| match (value.strip_prefix(b"~/"), &home) {
+            (Some(rest), Some(home)) => home.join(OsStr::from_bytes(rest)),
+            _ => PathBuf::from(OsStr::from_bytes(value)),
+        });
+    let global = configured.or_else(|| match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(xdg) if !xdg.is_empty() => Some(PathBuf::from(xdg).join("git/attributes")),
+        _ => home.map(|home| home.join(".config/git/attributes")),
+    });
+    let mut files = vec![repo.common_git_dir.join("info/attributes")];
+    files.extend(global);
+    files.extend(
+        ["/etc", "/usr/local/etc", "/opt/homebrew/etc"]
+            .iter()
+            .map(|prefix| Path::new(prefix).join("gitattributes")),
+    );
+    files
+}
+
+/// The base commit a cache entry was built from: the whole name for a
+/// baseline from before checkout settings were part of it, or the part before
+/// the settings key.
+fn baseline_commit(name: &str) -> Option<&str> {
+    if is_object_id(name) {
+        return Some(name);
+    }
+    let (commit, key) = name.split_once('-')?;
+    (is_object_id(commit) && key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(commit)
+}
+
+/// How `doctor` and `prune` name a cache entry: by its base commit, which is
+/// what a caller can act on; the settings key is internal.
+fn reported(name: String) -> String {
+    match baseline_commit(&name) {
+        Some(commit) => commit.to_owned(),
+        None => name,
+    }
 }
 
 /// Hand out a published baseline, marking it used for `prune`'s idle age.
@@ -517,7 +631,8 @@ pub(super) fn baseline_inventory(common_git_dir: &Path) -> Result<BaselineInvent
     for entry in entries {
         let entry = entry?;
         retained_bytes += baseline_size(&entry.path());
-        retained.push(entry.file_name().to_string_lossy().into_owned());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        retained.push(reported(name));
     }
     retained.sort();
     Ok(BaselineInventory {
@@ -587,16 +702,23 @@ pub(super) fn prune_baselines(
         if name.starts_with('.') {
             if old {
                 doomed.push(path);
-                outcome.removed.push(name);
+                outcome.removed.push(reported(name));
             } else {
                 outcome.retained_bytes += baseline_size(&path);
-                outcome.retained.push(name);
+                outcome.retained.push(reported(name));
             }
-        } else if all || old || (ready.is_file() && is_object_id(&name) && !reachable(&name)?) {
+        } else if all
+            || old
+            || (ready.is_file()
+                && match baseline_commit(&name) {
+                    Some(commit) => !reachable(commit)?,
+                    None => false,
+                })
+        {
             candidates.push((name, path));
         } else {
             outcome.retained_bytes += baseline_size(&path);
-            outcome.retained.push(name);
+            outcome.retained.push(reported(name));
         }
     }
 
@@ -611,7 +733,7 @@ pub(super) fn prune_baselines(
             outcome.cache_busy = true;
             for (name, path) in candidates {
                 outcome.retained_bytes += baseline_size(&path);
-                outcome.retained.push(name);
+                outcome.retained.push(reported(name));
             }
             return finish_pruning(outcome, doomed);
         };
@@ -621,14 +743,14 @@ pub(super) fn prune_baselines(
         for (name, path) in candidates {
             if protected.contains(&path.join("tree")) {
                 outcome.retained_bytes += baseline_size(&path);
-                outcome.retained.push(name);
+                outcome.retained.push(reported(name));
                 continue;
             }
             let destination = root.join(format!("{DOOMED_PREFIX}{name}-{}", Uuid::new_v4()));
             match fs::rename(&path, &destination) {
                 Ok(()) => {
                     doomed.push(destination);
-                    outcome.removed.push(name);
+                    outcome.removed.push(reported(name));
                 }
                 // A concurrent prune moved it first.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -662,8 +784,8 @@ fn finish_pruning(outcome: PruneOutcome, doomed: Vec<PathBuf>) -> Result<PruneOu
     Ok(outcome)
 }
 
-/// True for a full SHA-1 or SHA-256 object id: the only names `ensure_baseline`
-/// publishes, and the only ones safe to hand to Git as a commit.
+/// True for a full SHA-1 or SHA-256 object id, the only commit names safe to
+/// hand to Git.
 fn is_object_id(name: &str) -> bool {
     matches!(name.len(), 40 | 64) && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -713,6 +835,65 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Barrier};
 
+    /// Settings outside the commit change what a checkout writes, so a
+    /// baseline built under one filter must not be reused under another.
+    #[test]
+    fn a_changed_filter_gets_its_own_baseline() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let commit = resolve_commit(&repo, "HEAD")?;
+        let first = ensure_baseline(&repo, &commit)?.tree;
+        assert_eq!(
+            fs::read_to_string(first.join("filtered.txt"))?,
+            "smudged:content\n"
+        );
+
+        crate::commands::worktree::test_support::git(
+            &fixture.repo,
+            [
+                "config",
+                "filter.simgit.smudge",
+                "sed 's/^stored:/changed:/'",
+            ],
+        )?;
+        let second = ensure_baseline(&repo, &commit)?.tree;
+        assert_ne!(first, second, "the old baseline was reused");
+        assert_eq!(
+            fs::read_to_string(second.join("filtered.txt"))?,
+            "changed:content\n"
+        );
+        Ok(())
+    }
+
+    /// Settings that do not affect a checkout keep reusing one baseline.
+    #[test]
+    fn unrelated_config_reuses_the_baseline() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let commit = resolve_commit(&repo, "HEAD")?;
+        let first = ensure_baseline(&repo, &commit)?.tree;
+        crate::commands::worktree::test_support::git(
+            &fixture.repo,
+            ["config", "user.name", "Someone Else"],
+        )?;
+        assert_eq!(first, ensure_baseline(&repo, &commit)?.tree);
+        Ok(())
+    }
+
+    /// An attributes file outside the tree is a checkout input too.
+    #[test]
+    fn info_attributes_are_part_of_the_baseline_key() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let commit = resolve_commit(&repo, "HEAD")?;
+        let first = ensure_baseline(&repo, &commit)?.tree;
+        let info = repo.common_git_dir.join("info");
+        fs::create_dir_all(&info)?;
+        fs::write(info.join("attributes"), "file.txt filter=simgit\n")?;
+        assert_ne!(first, ensure_baseline(&repo, &commit)?.tree);
+        Ok(())
+    }
+
     #[test]
     fn concurrent_baseline_creation_publishes_one_complete_tree() -> Result<()> {
         let fixture = Fixture::new()?;
@@ -746,7 +927,7 @@ mod tests {
         let commit = resolve_commit(&repo, "HEAD")?;
         let incomplete = state_dir(&repo.common_git_dir)
             .join("baselines")
-            .join(&commit);
+            .join(baseline_name(&repo, &commit)?);
         fs::create_dir_all(&incomplete)?;
         fs::write(incomplete.join("sentinel"), "do not delete")?;
         assert!(ensure_baseline(&repo, &commit).is_err());

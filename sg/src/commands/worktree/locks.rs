@@ -490,8 +490,9 @@ pub(super) struct BaselineBuildClaim {
 }
 
 impl BaselineBuildClaim {
-    pub(super) fn acquire(repo: &RepoContext, commit: &str) -> Result<Self> {
-        let file = open_claim_file(repo, "baselines", commit.as_bytes())?;
+    /// `name` is the baseline's cache name; `commit` is what messages show.
+    pub(super) fn acquire(repo: &RepoContext, name: &str, commit: &str) -> Result<Self> {
+        let file = open_claim_file(repo, "baselines", name.as_bytes())?;
         let context = || format!("claim building the baseline for {commit}");
         match file.try_lock() {
             Ok(()) => {}

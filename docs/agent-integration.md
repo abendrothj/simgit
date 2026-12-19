@@ -256,7 +256,7 @@ fields are the contract the provider validates:
 | `default_worktree_root_inside_repository` | boolean or null | Whether that root is inside the source repository. `true` must block allocation against the default root. |
 | `git_worktree_supported` | boolean or null | Whether the installed Git supports linked worktrees. |
 | `stale_worktree_registrations` | array of strings | Registered worktrees whose directories are gone. An empty list outside a repository, never `null`. |
-| `baseline_cache` | object or null | `root` (string), `retained` (array of base-commit oids), `retained_count` (integer), `retained_bytes` (integer). |
+| `baseline_cache` | object or null | `root` (string), `retained` (array with the base-commit oid of each cached baseline; an oid repeats when its commit has baselines for different checkout settings), `retained_count` (integer), `retained_bytes` (integer). |
 
 The first five fields are identity and machine capability. They are always
 present, with or without a repository; steps 3 and 4 above validate the

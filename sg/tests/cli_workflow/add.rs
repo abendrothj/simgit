@@ -2,7 +2,7 @@
 
 use crate::{
     branch_exists, git, git_stdout, git_wrapper, isolated, linked_worktree_ahead, local_refs,
-    rev_parse, run_from, running_as_root, success, wait_for, Fixture,
+    registration, rev_parse, run_from, running_as_root, success, wait_for, Fixture,
 };
 use std::fs;
 use std::path::Path;
@@ -414,6 +414,70 @@ fn sparse_worktrees_check_out_only_the_requested_directories() {
         .output()
         .unwrap();
     assert!(!rejected.status.success());
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sparse_index_setting_stays_in_its_worktree() {
+    // A linked worktree shares the repository's config file, so a plain
+    // `git config index.sparse true` there silently changes the main checkout
+    // and every other worktree. The sparse index must be scoped to the one
+    // worktree that asked for it.
+    let root = std::env::temp_dir().join(format!("simgit-sparse-scope-{}", uuid::Uuid::new_v4()));
+    let repo = root.join("repo");
+    for area in ["alpha", "beta"] {
+        fs::create_dir_all(repo.join(area)).unwrap();
+        fs::write(repo.join(area).join("f.txt"), format!("{area}\n")).unwrap();
+    }
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test User"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+
+    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+        .current_dir(&repo)
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env("SIMGIT_POPULATE", "checkout")
+        .args(["add", "agent/scoped", "--sparse", "alpha"])
+        .output()
+        .unwrap();
+    success(&output);
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let worktree = std::path::PathBuf::from(printed.lines().last().unwrap().trim());
+
+    let shared = isolated("git")
+        .args(["config", "--file"])
+        .arg(repo.join(".git/config"))
+        .args(["--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert!(
+        shared.stdout.is_empty(),
+        "index.sparse leaked into the shared repository config: {}",
+        String::from_utf8_lossy(&shared.stdout)
+    );
+    let main = isolated("git")
+        .current_dir(&repo)
+        .args(["config", "--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert!(
+        main.stdout.is_empty(),
+        "the main checkout must not see index.sparse"
+    );
+
+    let scoped = isolated("git")
+        .current_dir(&worktree)
+        .args(["config", "--get", "index.sparse"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(scoped.stdout).unwrap(),
+        "true\n",
+        "the sparse worktree itself must still use the sparse index"
+    );
 
     let _ = fs::remove_dir_all(root);
 }
@@ -958,6 +1022,189 @@ fn assert_checkout_runs_post_checkout_hook(fixture: &Fixture, command: &mut Comm
         fs::read_to_string(&marker).expect("the hook did not run"),
         format!("{} {head} 1\n", "0".repeat(head.len()))
     );
+}
+
+/// `git worktree add` runs `post-checkout` whatever filled the directory, so
+/// the default backend (copy-on-write where the filesystem has it) must run it
+/// too, not only the plain checkout.
+#[test]
+fn default_backend_allocation_runs_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    assert_checkout_runs_post_checkout_hook(&fixture, &mut command, &hook);
+}
+
+/// Sparse allocations finish through a different path; they run it as well.
+#[test]
+fn sparse_allocation_runs_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
+}
+
+/// Checkout mode fills a sparse worktree with Git itself, which must not run
+/// the hook a second time as a path checkout.
+#[test]
+fn sparse_checkout_mode_runs_the_post_checkout_hook_once() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command();
+    command.env("SIMGIT_POPULATE", "checkout");
+    assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
+}
+
+fn assert_sparse_allocation_runs_post_checkout_once(fixture: &Fixture, mut command: Command) {
+    fs::create_dir_all(fixture.repo.join("alpha")).unwrap();
+    fs::write(fixture.repo.join("alpha/f.txt"), "alpha\n").unwrap();
+    git(&fixture.repo, &["add", "-A"]);
+    git(&fixture.repo, &["commit", "-qm", "alpha"]);
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    install_logging_hook(fixture, &hook);
+    let target = fixture.root.join("hooked-sparse");
+    let output = command
+        .args(["add", "agent/hooked-sparse", "--sparse", "alpha", "--path"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    let complaint = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() && complaint.contains("fuse-overlayfs") {
+        eprintln!("skipped: the overlay backend rejects --sparse");
+        return;
+    }
+    success(&output);
+    let head = rev_parse(&target, "HEAD");
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("post-checkout.log")).expect("the hook did not run"),
+        format!("{} {head} 1\n", "0".repeat(head.len()))
+    );
+}
+
+/// Git runs `post-checkout` for a new worktree with its repository selection
+/// cleared, so a hook that runs `git` elsewhere is not pinned to the new
+/// worktree's admin directory.
+#[test]
+fn post_checkout_hook_runs_without_git_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let marker = fixture.root.join("hook-env.log");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho \"GIT_DIR=${{GIT_DIR-unset}} GIT_WORK_TREE=${{GIT_WORK_TREE-unset}} GIT_INDEX_FILE=${{GIT_INDEX_FILE-unset}}\" > '{}'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    for (mode, branch) in [
+        (Some("checkout"), "agent/env-checkout"),
+        (None, "agent/env-default"),
+    ] {
+        let mut command = fixture.command();
+        match mode {
+            Some(mode) => command.env("SIMGIT_POPULATE", mode),
+            None => command.env_remove("SIMGIT_POPULATE"),
+        };
+        success(
+            &command
+                .args(["add", branch, "--path"])
+                .arg(fixture.root.join(branch.replace('/', "-")))
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).expect("the hook did not run"),
+            "GIT_DIR=unset GIT_WORK_TREE=unset GIT_INDEX_FILE=unset\n",
+            "{branch}"
+        );
+        fs::remove_file(&marker).unwrap();
+    }
+}
+
+/// Git runs an executable hook that has no `#!` line with the shell.
+#[test]
+fn post_checkout_hook_without_a_shebang_runs_with_the_shell() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let marker = fixture.root.join("post-checkout.log");
+    fs::write(&hook, format!("echo \"$@\" >> '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = fixture.root.join("hooked");
+    success(
+        &fixture
+            .command()
+            .args(["add", "agent/hooked", "--path"])
+            .arg(&target)
+            .output()
+            .unwrap(),
+    );
+    assert!(marker.is_file(), "the hook did not run");
+}
+
+/// `core.hooksPath=/dev/null` is how Git users turn hook files off.
+#[test]
+fn hooks_path_dev_null_disables_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    install_logging_hook(&fixture, &fixture.repo.join(".git/hooks/post-checkout"));
+    git(&fixture.repo, &["config", "core.hooksPath", "/dev/null"]);
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    success(
+        &command
+            .args(["add", "agent/quiet", "--path"])
+            .arg(fixture.root.join("quiet"))
+            .output()
+            .unwrap(),
+    );
+    assert!(!fixture.root.join("post-checkout.log").exists());
+}
+
+/// A failing hook fails the allocation but keeps the worktree, as with
+/// `git worktree add`, and leaves it unlocked.
+#[test]
+fn a_failing_post_checkout_hook_on_the_default_backend_keeps_the_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho broken >&2\nexit 3\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = fixture.root.join("kept");
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    let output = command
+        .args(["add", "agent/kept", "--path"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("post-checkout"));
+    assert!(target.join("README.md").is_file());
+    assert!(branch_exists(&fixture.repo, "agent/kept"));
+    let admin = registration(&fixture, &target);
+    assert!(
+        !Path::new(&admin).join("locked").exists(),
+        "the worktree was left locked"
+    );
+}
+
+fn install_logging_hook(fixture: &Fixture, hook: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let marker = fixture.root.join("post-checkout.log");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        hook,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Harnesses pre-create one directory per job and pass it as `--path`. An
@@ -1741,4 +1988,122 @@ fn an_allocation_waiting_for_a_baseline_build_says_so() {
     );
     success(&first.wait_with_output().unwrap());
     success(&second.wait_with_output().unwrap());
+}
+
+/// `--json` reports paths as JSON strings, which cannot carry bytes that are
+/// not UTF-8, so such a path is refused before anything is created. It used
+/// to fail half-way on Linux, leaving a registered worktree, a new branch and
+/// a stale allocation lock behind.
+#[test]
+fn add_refuses_a_path_that_is_not_utf8_before_creating_anything() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let mut bytes = fixture.root.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"/wt-\xff");
+    let target = std::ffi::OsStr::from_bytes(&bytes);
+    let output = fixture
+        .command()
+        .args(["add", "agent/bytes", "--path"])
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(complaint.contains("UTF-8"), "unclear refusal: {complaint}");
+    assert!(!branch_exists(&fixture.repo, "agent/bytes"));
+    let registered = git_stdout(&fixture.repo, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        registered.matches("worktree ").count(),
+        1,
+        "nothing but the main checkout may be registered: {registered}"
+    );
+}
+
+/// A repository whose own path is not UTF-8 is refused with that reason, not
+/// as "not in a Git working tree". Linux only: APFS rejects such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_path_that_is_not_utf8_is_refused_by_name() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = std::env::temp_dir().join(format!("simgit-bytes-{}", uuid::Uuid::new_v4()));
+    let mut bytes = root.as_os_str().as_bytes().to_vec();
+    bytes.extend_from_slice(b"/repo-\xfe");
+    let repo = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "Test User"]);
+    fs::write(repo.join("f"), "f\n").unwrap();
+    git(&repo, &["add", "f"]);
+    git(&repo, &["commit", "-qm", "initial"]);
+    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+        .current_dir(&repo)
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .args(["add", "agent/x"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let complaint = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        complaint.contains("UTF-8") && !complaint.contains("not in a Git working tree"),
+        "unclear refusal: {complaint}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// `GIT_LFS_SKIP_SMUDGE=1` makes Git LFS write pointer files instead of
+/// content. A baseline built under it must not be handed to a later `add`
+/// that runs without it, and `doctor` still reports base-commit oids.
+#[test]
+fn lfs_skip_smudge_gets_its_own_baseline() {
+    let fixture = Fixture::new();
+    let doctor = fixture
+        .command()
+        .env_remove("SIMGIT_POPULATE")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    success(&doctor);
+    let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    if doctor["cow_supported"] != true {
+        eprintln!("skipped: no backend here uses a baseline");
+        return;
+    }
+    for (branch, skip) in [("agent/pointers", true), ("agent/content", false)] {
+        let mut command = fixture.command();
+        command.env_remove("SIMGIT_POPULATE");
+        if skip {
+            command.env("GIT_LFS_SKIP_SMUDGE", "1");
+        } else {
+            command.env_remove("GIT_LFS_SKIP_SMUDGE");
+        }
+        success(
+            &command
+                .args(["add", branch, "--path"])
+                .arg(fixture.root.join(branch.replace('/', "-")))
+                .output()
+                .unwrap(),
+        );
+    }
+    let published = fs::read_dir(fixture.repo.join(".git/simgit/baselines"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().join("ready").is_file())
+        .count();
+    assert_eq!(published, 2, "one baseline per LFS smudge setting");
+
+    let doctor = fixture
+        .command()
+        .env_remove("SIMGIT_POPULATE")
+        .args(["--json", "doctor"])
+        .output()
+        .unwrap();
+    success(&doctor);
+    let doctor: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let head = rev_parse(&fixture.repo, "HEAD");
+    for oid in doctor["baseline_cache"]["retained"].as_array().unwrap() {
+        assert_eq!(oid.as_str().unwrap(), head, "{doctor}");
+    }
 }
