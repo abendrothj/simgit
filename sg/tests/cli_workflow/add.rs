@@ -2,7 +2,7 @@
 
 use crate::{
     branch_exists, git, git_stdout, git_wrapper, isolated, linked_worktree_ahead, local_refs,
-    rev_parse, run_from, running_as_root, success, wait_for, Fixture,
+    registration, rev_parse, run_from, running_as_root, success, wait_for, Fixture,
 };
 use std::fs;
 use std::path::Path;
@@ -1022,6 +1022,189 @@ fn assert_checkout_runs_post_checkout_hook(fixture: &Fixture, command: &mut Comm
         fs::read_to_string(&marker).expect("the hook did not run"),
         format!("{} {head} 1\n", "0".repeat(head.len()))
     );
+}
+
+/// `git worktree add` runs `post-checkout` whatever filled the directory, so
+/// the default backend (copy-on-write where the filesystem has it) must run it
+/// too, not only the plain checkout.
+#[test]
+fn default_backend_allocation_runs_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    assert_checkout_runs_post_checkout_hook(&fixture, &mut command, &hook);
+}
+
+/// Sparse allocations finish through a different path; they run it as well.
+#[test]
+fn sparse_allocation_runs_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
+}
+
+/// Checkout mode fills a sparse worktree with Git itself, which must not run
+/// the hook a second time as a path checkout.
+#[test]
+fn sparse_checkout_mode_runs_the_post_checkout_hook_once() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command();
+    command.env("SIMGIT_POPULATE", "checkout");
+    assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
+}
+
+fn assert_sparse_allocation_runs_post_checkout_once(fixture: &Fixture, mut command: Command) {
+    fs::create_dir_all(fixture.repo.join("alpha")).unwrap();
+    fs::write(fixture.repo.join("alpha/f.txt"), "alpha\n").unwrap();
+    git(&fixture.repo, &["add", "-A"]);
+    git(&fixture.repo, &["commit", "-qm", "alpha"]);
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    install_logging_hook(fixture, &hook);
+    let target = fixture.root.join("hooked-sparse");
+    let output = command
+        .args(["add", "agent/hooked-sparse", "--sparse", "alpha", "--path"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    let complaint = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() && complaint.contains("fuse-overlayfs") {
+        eprintln!("skipped: the overlay backend rejects --sparse");
+        return;
+    }
+    success(&output);
+    let head = rev_parse(&target, "HEAD");
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("post-checkout.log")).expect("the hook did not run"),
+        format!("{} {head} 1\n", "0".repeat(head.len()))
+    );
+}
+
+/// Git runs `post-checkout` for a new worktree with its repository selection
+/// cleared, so a hook that runs `git` elsewhere is not pinned to the new
+/// worktree's admin directory.
+#[test]
+fn post_checkout_hook_runs_without_git_dir() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let marker = fixture.root.join("hook-env.log");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho \"GIT_DIR=${{GIT_DIR-unset}} GIT_WORK_TREE=${{GIT_WORK_TREE-unset}} GIT_INDEX_FILE=${{GIT_INDEX_FILE-unset}}\" > '{}'\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    for (mode, branch) in [
+        (Some("checkout"), "agent/env-checkout"),
+        (None, "agent/env-default"),
+    ] {
+        let mut command = fixture.command();
+        match mode {
+            Some(mode) => command.env("SIMGIT_POPULATE", mode),
+            None => command.env_remove("SIMGIT_POPULATE"),
+        };
+        success(
+            &command
+                .args(["add", branch, "--path"])
+                .arg(fixture.root.join(branch.replace('/', "-")))
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).expect("the hook did not run"),
+            "GIT_DIR=unset GIT_WORK_TREE=unset GIT_INDEX_FILE=unset\n",
+            "{branch}"
+        );
+        fs::remove_file(&marker).unwrap();
+    }
+}
+
+/// Git runs an executable hook that has no `#!` line with the shell.
+#[test]
+fn post_checkout_hook_without_a_shebang_runs_with_the_shell() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    let marker = fixture.root.join("post-checkout.log");
+    fs::write(&hook, format!("echo \"$@\" >> '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = fixture.root.join("hooked");
+    success(
+        &fixture
+            .command()
+            .args(["add", "agent/hooked", "--path"])
+            .arg(&target)
+            .output()
+            .unwrap(),
+    );
+    assert!(marker.is_file(), "the hook did not run");
+}
+
+/// `core.hooksPath=/dev/null` is how Git users turn hook files off.
+#[test]
+fn hooks_path_dev_null_disables_the_post_checkout_hook() {
+    let fixture = Fixture::new();
+    install_logging_hook(&fixture, &fixture.repo.join(".git/hooks/post-checkout"));
+    git(&fixture.repo, &["config", "core.hooksPath", "/dev/null"]);
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    success(
+        &command
+            .args(["add", "agent/quiet", "--path"])
+            .arg(fixture.root.join("quiet"))
+            .output()
+            .unwrap(),
+    );
+    assert!(!fixture.root.join("post-checkout.log").exists());
+}
+
+/// A failing hook fails the allocation but keeps the worktree, as with
+/// `git worktree add`, and leaves it unlocked.
+#[test]
+fn a_failing_post_checkout_hook_on_the_default_backend_keeps_the_worktree() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let hook = fixture.repo.join(".git/hooks/post-checkout");
+    fs::write(&hook, "#!/bin/sh\necho broken >&2\nexit 3\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = fixture.root.join("kept");
+    let mut command = fixture.command();
+    command.env_remove("SIMGIT_POPULATE");
+    let output = command
+        .args(["add", "agent/kept", "--path"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("post-checkout"));
+    assert!(target.join("README.md").is_file());
+    assert!(branch_exists(&fixture.repo, "agent/kept"));
+    let admin = registration(&fixture, &target);
+    assert!(
+        !Path::new(&admin).join("locked").exists(),
+        "the worktree was left locked"
+    );
+}
+
+fn install_logging_hook(fixture: &Fixture, hook: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let marker = fixture.root.join("post-checkout.log");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        hook,
+        format!("#!/bin/sh\necho \"$@\" >> '{}'\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Harnesses pre-create one directory per job and pass it as `--path`. An

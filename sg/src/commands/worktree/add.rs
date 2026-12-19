@@ -191,6 +191,14 @@ pub(super) fn create_worktree(
             return Err(error);
         }
     }
+    // `git worktree add` runs `post-checkout` whatever filled the directory.
+    // As there, a failing hook fails the allocation but keeps the worktree.
+    if let Err(error) = run_post_checkout_hook(&target) {
+        return Err(match release_allocation_lock(repo, &target) {
+            Ok(()) => error,
+            Err(unlock) => error.context(format!("{unlock:#}")),
+        });
+    }
     warn_if_inside_repository(repo, &target);
 
     Ok(CreatedWorktree {
@@ -689,14 +697,6 @@ pub(super) fn allocate_git_worktree(
                 error.context("check out linked worktree"),
             ));
         }
-        // As with `git worktree add`, a failing hook fails the allocation but
-        // keeps the worktree.
-        if let Err(error) = run_post_checkout_hook(target) {
-            return Err(match release_allocation_lock(repo, target) {
-                Ok(()) => error,
-                Err(unlock) => error.context(format!("{unlock:#}")),
-            });
-        }
     }
     let populate = (|| -> Result<()> {
         if !sparse.is_empty() {
@@ -707,10 +707,14 @@ pub(super) fn allocate_git_worktree(
             // `sparse-checkout` only writes paths whose sparsity *changed*, so
             // files that were in the cone all along — everything directly in
             // the repository root and in the cone's ancestors — are never
-            // materialized in a `--no-checkout` worktree. Check them out
-            // explicitly; this honors skip-worktree, so nothing outside the
-            // cone appears.
-            run_git_at(target, ["checkout", "--", "."]).context("materialize in-cone files")?;
+            // materialized in a `--no-checkout` worktree. Reset to write them;
+            // it honors skip-worktree, so nothing outside the cone appears,
+            // and unlike `checkout -- .` it runs no post-checkout hook.
+            run_git_at(
+                target,
+                ["reset", "--hard", "--no-recurse-submodules", "--quiet"],
+            )
+            .context("materialize in-cone files")?;
         }
         ensure_clean(target)
     })();
@@ -727,53 +731,102 @@ pub(super) fn allocate_git_worktree(
 }
 
 /// Run the `post-checkout` hook the way `git worktree add` does after its own
-/// checkout: from the new worktree, with a null old HEAD and the branch flag.
-/// `git hook run` also runs hooks defined in config and does nothing when there
-/// are none; Git before 2.36 has no `git hook`, so there the hook file runs
-/// directly.
+/// checkout: from the new worktree, with a null old HEAD and the branch flag,
+/// and with the variables that name a repository cleared, so the hook finds
+/// the new worktree the way any other program would.
 fn run_post_checkout_hook(target: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut command = if git_has_hook_command(target)? {
-        let mut command = Command::new("git");
-        command.args(["hook", "run", "--ignore-missing", "post-checkout", "--"]);
-        command
-    } else {
-        let hook = target.join(git_path_output(
-            target,
-            ["rev-parse", "--git-path", "hooks/post-checkout"],
-        )?);
-        let installed = fs::metadata(&hook)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
-        if !installed {
-            return Ok(());
-        }
-        Command::new(&hook)
-    };
-    let head = git_path_output(target, ["rev-parse", "HEAD"])?;
+    // One git: the variables Git clears, the hook file (core.hooksPath and
+    // its /dev/null spelling included), and the new HEAD.
+    let found = git_path_output(
+        target,
+        [
+            "rev-parse",
+            "--local-env-vars",
+            "--git-path",
+            "hooks/post-checkout",
+            "HEAD",
+        ],
+    )?;
+    let mut lines: Vec<&str> = found.lines().collect();
+    let head = lines
+        .pop()
+        .context("git rev-parse printed no HEAD")?
+        .to_owned();
+    let cleared = lines.iter().take_while(|line| is_env_name(line)).count();
+    let hook_path = lines[cleared..].join("\n");
+    let repository_env = &lines[..cleared];
     let null = "0".repeat(head.len());
-    command.current_dir(target).args([&null, &head, "1"]);
-    run_command(&mut command, "post-checkout hook")
+
+    if has_config_defined_hook(target)? {
+        // `git hook run` is the only way to run hooks defined in config. It
+        // also runs the hook file, but exports this worktree's GIT_DIR to both.
+        let mut command = Command::new("git");
+        command
+            .current_dir(target)
+            .args(["hook", "run", "--ignore-missing", "post-checkout", "--"])
+            .args([&null, &head, "1"]);
+        return run_command(&mut command, "post-checkout hook");
+    }
+
+    let hook = target.join(hook_path);
+    let installed = fs::metadata(&hook)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+    if !installed {
+        return Ok(());
+    }
+    let command = |program: &Path| {
+        let mut command = Command::new(program);
+        command.current_dir(target);
+        for name in repository_env {
+            command.env_remove(name);
+        }
+        command
+    };
+    let mut direct = command(&hook);
+    direct.args([&null, &head, "1"]);
+    let output = match direct.output() {
+        // No `#!` line: Git runs such a hook with the shell.
+        Err(error) if error.raw_os_error() == Some(ENOEXEC) => {
+            let mut shell = command(Path::new("/bin/sh"));
+            shell.arg(&hook).args([&null, &head, "1"]);
+            shell.output()
+        }
+        other => other,
+    }
+    .context("post-checkout hook")?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(git_failure("post-checkout hook", &output))
+    }
 }
 
-/// Whether this Git has `git hook`, which arrived in 2.36. An unreadable
-/// version is taken as a modern Git, whose own error then names the problem.
-fn git_has_hook_command(cwd: &Path) -> Result<bool> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .arg("version")
+/// `ENOEXEC`: the same value on Linux and macOS.
+const ENOEXEC: i32 = 8;
+
+fn is_env_name(line: &str) -> bool {
+    line.starts_with("GIT_") && line.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+}
+
+/// Whether config defines a `post-checkout` hook (`hook.<name>.event`), which
+/// only Git itself can run.
+fn has_config_defined_hook(target: &Path) -> Result<bool> {
+    let output = git_command_at(target)?
+        .args([
+            "config",
+            "--get-regexp",
+            r"^hook\..*\.event$",
+            "^post-checkout$",
+        ])
         .output()
-        .context("run git version")?;
-    let version = String::from_utf8_lossy(&output.stdout);
-    let mut parts = version
-        .trim()
-        .trim_start_matches("git version ")
-        .split('.')
-        .map(|part| part.parse::<u32>());
-    Ok(match (parts.next(), parts.next()) {
-        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (2, 36),
-        _ => true,
-    })
+        .context("read hook configuration")?;
+    match output.status.code() {
+        Some(0) => Ok(!output.stdout.is_empty()),
+        Some(1) => Ok(false),
+        _ => Err(git_failure("read hook configuration", &output)),
+    }
 }
 
 /// Create a linked worktree whose files are served by a fuse-overlayfs mount:

@@ -311,6 +311,16 @@ that `list` and `add --json` report in `mode`: `reflink` yields `cow-clone`,
 requires `fuse-overlayfs`, so it is Linux-only and fails outright on macOS
 rather than falling back.
 
+Whatever the backend, `add` runs the repository's `post-checkout` hook once
+the directory is filled, as `git worktree add` does: from the new worktree,
+with a null old HEAD, the new HEAD and the branch flag, and with the variables
+that name a repository (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the
+rest of `git rev-parse --local-env-vars`) cleared. `core.hooksPath` is honoured,
+`/dev/null` included, and a hook file without a `#!` line runs with `/bin/sh`.
+Hooks defined in config (`hook.<name>.event`) run through `git hook run`,
+which exports the worktree's `GIT_DIR` to them. A failing hook fails the
+allocation but keeps the worktree, unlocked.
+
 On APFS, cloning a directory stalls every `rename(2)` on the volume until the
 clone finishes, about 0.36 s for 50,000 files, and Git commits refs and
 indexes by renaming. Parallel allocations of a large tree on one APFS volume
