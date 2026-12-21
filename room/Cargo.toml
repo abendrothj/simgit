@@ -1,0 +1,54 @@
+[package]
+name        = "roomtree"
+description = "room — disk-efficient copy-on-write Git worktrees for running many agents at once"
+version.workspace     = true
+edition.workspace     = true
+rust-version.workspace = true
+license.workspace     = true
+repository.workspace  = true
+homepage    = "https://github.com/abendrothj/room"
+readme      = "../README.md"
+keywords    = ["git", "worktree", "copy-on-write", "agents", "cli"]
+categories  = ["command-line-utilities", "development-tools"]
+
+[lib]
+name = "room"
+path = "src/lib.rs"
+
+[[bin]]
+name = "room"
+path = "src/bin/room.rs"
+required-features = ["cli"]
+
+# The old name, kept for a release or two so scripts and hooks calling it
+# keep working.
+[[bin]]
+name = "simgit"
+path = "src/bin/simgit.rs"
+required-features = ["cli"]
+
+[features]
+# The command-line layer and the binaries. A program linking room as a
+# library turns it off: `default-features = false`.
+default = ["cli"]
+cli = ["dep:clap", "dep:minisign-verify"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+serde_json.workspace  = true
+anyhow.workspace      = true
+uuid.workspace        = true
+sha1.workspace        = true
+minisign-verify = { workspace = true, optional = true }
+sha2.workspace        = true
+
+[dev-dependencies]
+# Signs test releases for `room update`.
+minisign = "0.10"
+
+# cargo-binstall: fetch the prebuilt `room` and `simgit` binaries from GitHub
+# Releases. Archives are named room-<target>.tar.gz and contain both binaries.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/room-{ target }{ archive-suffix }"
+bin-dir = "room-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"

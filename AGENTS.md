@@ -1,7 +1,7 @@
 # Agent working agreement
 
 This file has two parts: rules for agents contributing to this repository, and
-the canonical simgit worktree policy this project publishes for autonomous
+the canonical room worktree policy this project publishes for autonomous
 agents working in any repository.
 
 ## Contributing to this repository
@@ -26,34 +26,34 @@ Linux and in CI; do not treat them as gates on macOS.
 
 ### Where the code lives
 
-- The crate is a library (`sg/src/lib.rs`, crate name `simgit`) with the
-  command-line layer in `sg/src/cli/`, behind the default `cli` feature. The
+- The crate is a library (`room/src/lib.rs`, crate name `room`) with the
+  command-line layer in `room/src/cli/`, behind the default `cli` feature. The
   library holds every operation on repositories, worktrees, baselines and
   locks; the layer holds argument parsing, output, the picker, child
   processes, harness adapters and `update`.
-- `sg/src/cli/mod.rs` defines the CLI surface and exposes `pub fn run_cli`;
+- `room/src/cli/mod.rs` defines the CLI surface and exposes `pub fn run_cli`;
   `args.rs` holds the arguments of the commands whose work is in the library.
-  `sg/src/bin/simgit.rs` and `sg/src/bin/sg.rs` are one-line wrappers around
-  it. `simgit` is the canonical executable name; `sg` is an equivalent alias
-  built from the same code. Use `simgit` in docs and examples.
-- Each command's work lives in its own module under `sg/src/worktree/`:
+  `room/src/bin/room.rs` and `room/src/bin/simgit.rs` are one-line wrappers
+  around it. `room` is the executable; `simgit`, its old name, is an alias
+  kept for a release or two. Use `room` in docs and examples.
+- Each command's work lives in its own module under `room/src/worktree/`:
   `add.rs`, `remove.rs`, `registry.rs` (`list` and target lookup),
   `reuse.rs` (`reuse_or_add`, run's workspaces), `maintenance.rs` (`gc`,
   `prune`, `repair`), `locks.rs` (`lock`, `unlock`), `fetch.rs` (pull request
   fetches) and `doctor.rs`. `repo.rs` holds
   repository discovery and the `git` helpers, `mod.rs` the shared types, and
   `{cow,overlay,index}.rs` the backends.
-- `run`'s launcher and picker live in `sg/src/cli/launch.rs`, and `simgit
-  hook` (the Claude Code adapter) in `sg/src/cli/hook.rs`.
-- `update` and its notice live in `sg/src/cli/update/`: `mod.rs` (the
+- `run`'s launcher and picker live in `room/src/cli/launch.rs`, and `room
+  hook` (the Claude Code adapter) in `room/src/cli/hook.rs`.
+- `update` and its notice live in `room/src/cli/update/`: `mod.rs` (the
   command), `release.rs` (versions, checksums, signatures) and `notice.rs`.
 - Unit tests sit at the bottom of the file they test; their shared fixtures
-  are in `sg/src/worktree/test_support.rs`.
+  are in `room/src/worktree/test_support.rs`.
 
 ### Command surface invariants
 
 - The surface is flat:
-  `simgit [--json] doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`.
+  `room [--json] doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`.
   There is no `worktree` namespace.
 - `--json` is global only; never add a per-subcommand `--json`. `hook` rejects
   it, like `run`, because the harness fixes the output.
@@ -75,7 +75,7 @@ Linux and in CI; do not treat them as gates on macOS.
   `ephemeral`. `--path` names the worktree directory itself: an existing empty
   directory is accepted, a non-empty one is refused, and two concurrent
   allocations to one path, or for one branch, never both succeed.
-- Every worktree path simgit prints or returns is symlink-resolved and lexically
+- Every worktree path room prints or returns is symlink-resolved and lexically
   normalized, so one worktree always has exactly one string form. That includes
   `remove`'s `removed` whenever the target resolved to a real worktree. Only
   when nothing resolves do `remove`'s `removed` and `unlock`'s `unlocked` repeat
@@ -100,12 +100,13 @@ Linux and in CI; do not treat them as gates on macOS.
   baseline immediately. Neither removes a baseline an allocation is using or
   waits for one: plain `prune` then keeps the cache and reports
   `cache_busy: true`, and `--all` fails, to be retried.
-- `unlock [TARGET]` clears simgit's own stranded locks, `run` and allocation
-  alike: those whose content starts with `simgit:`. A linked worktree's lock is
+- `unlock [TARGET]` clears room's own stranded locks, `run` and allocation
+  alike: those whose content starts with `room:` (or `simgit:`, written
+  before the rename). A linked worktree's lock is
   Git's own `.git/worktrees/<slug>/locked`; `.git/simgit-run.lock` is used only
   when `run` targets the main checkout. It succeeds on a target that is not
   locked and on one that no longer exists, and refuses while the lock's recorded
-  owner PID is alive. It also refuses any lock not written by simgit, such as
+  owner PID is alive. It also refuses any lock not written by room, such as
   one set with `git worktree lock`, naming Git's reason and `git worktree
   unlock`; `run` reports that reason too. There is no override flag, and never
   add one.
@@ -130,8 +131,8 @@ Linux and in CI; do not treat them as gates on macOS.
   because `--commit` commits only what the worktree still holds. On a dirty
   detached worktree `--commit` refuses before committing, naming
   `git switch -c` first, since its commit would be one no ref reaches.
-- `update` replaces only a binary simgit installed (never Homebrew's or
-  cargo's), and only after the release's signature against `sg/minisign.pub`,
+- `update` replaces only a binary room installed (never Homebrew's or
+  cargo's), and only after the release's signature against `room/minisign.pub`,
   its checksum and its own `--version` all agree; `update --check` changes
   nothing. The update notice never appears under `--json`, `run`, `update`
   or a worktree hook, under `CI`, or when stderr is not a terminal; the
@@ -141,7 +142,7 @@ Linux and in CI; do not treat them as gates on macOS.
 
 ### What approval gates depend on
 
-Tools that sit in front of simgit and decide which invocations need human
+Tools that sit in front of room and decide which invocations need human
 approval — HOL Guard is the first — classify an argv without running it. That
 only works if the destructive surface is small, named, and stable, so treat
 this as a compatibility contract rather than a description:
@@ -160,20 +161,20 @@ this as a compatibility contract rather than a description:
   reaps only ephemeral worktrees idle at least `--older-than` and skips locked
   ones, branch deletion stops at the merged check, `prune`
   drops only caches that rematerialize, stale registrations that hold no
-  work, and simgit's own temporary files and fetch refs once the process that
+  work, and room's own temporary files and fetch refs once the process that
   wrote them is gone, `repair` only remounts, and `unlock`
   refuses a live owner with no override. Gates classify `doctor`, `list`,
   `unlock`, `prune`, `repair`, `update --check`, flagless
   `add`/`remove`/`gc`/`hook`, and `add --attach` (which checks out an existing
   branch without moving or deleting it) as automatic on that basis; a change
   that breaks it silently turns an approved command destructive.
-- `update` without `--check` destroys no work, but it replaces the simgit
+- `update` without `--check` destroys no work, but it replaces the room
   executable with downloaded code, so gates require approval for it every
   time.
 - `run` is the exception by design: it executes caller-supplied argv after
   `--`, so the argv, not the `run` invocation, is what a gate must judge.
 - Destructiveness is decidable from argv alone. Never make it depend on
-  configuration, an environment variable, or a prompt simgit answers itself.
+  configuration, an environment variable, or a prompt room answers itself.
 - The tests that pin this are `gc_skips_dirty_worktrees_without_discard_dirty`,
   `gc_retains_unmerged_branches_without_delete_unmerged`,
   `running_commands_are_protected_from_gc_and_remove` and
@@ -192,28 +193,27 @@ update the ones that state the changed fact, in the same change:
   detail that `docs/reference.md` owns.
 - `docs/agent-integration.md` — the allocator/provider contract for harness
   integrators, including the JSON field tables they depend on.
-- `skills/simgit-worktrees/SKILL.md` — the model-facing version of that policy.
 
 Restating one fact in several of these is how they drift. Prefer a link to a
 second copy.
 
-## simgit worktrees for autonomous agents
+## room worktrees for autonomous agents
 
 - Use a worktree when work must run isolated from the user's checkout:
   autonomous or parallel agents, background jobs, benchmarks, and base-vs-head
   comparisons. Interactive work the user follows in their editor stays in
   their checkout.
-- The agent harness owns simgit executable discovery, identity preflight,
+- The agent harness owns room executable discovery, identity preflight,
   worktree allocation, agent launch, and cleanup. Agents must not orchestrate
-  this infrastructure when the harness provides the simgit allocator/provider.
-- Use the global `--json` flag for preflight and allocation. Prefer `command -v
-  simgit`, fall back to `command -v sg`, and accept the selected executable only
-  after its top-level `doctor --json` output identifies it as simgit.
+  this infrastructure when the harness provides the room allocator/provider.
+- Use the global `--json` flag for preflight and allocation. Accept the
+  executable `command -v room` finds only after its top-level
+  `doctor --json` output identifies it as room.
 - Allocate every agent worktree outside the source repository. Launch the agent
   with its working directory set to the absolute `path` returned by
-  `simgit add --json`.
+  `room add --json`.
 - Allocate an existing branch, such as an open pull request's, with
-  `simgit add --json --attach <branch>` after fast-forwarding it with
+  `room add --json --attach <branch>` after fast-forwarding it with
   `git fetch origin <branch>:<branch>`. Never use `--detach --base <branch>`
   for it: commits on a detached HEAD move no branch.
 - Mark disposable automation `--ephemeral`. Ephemeral means eligible for safe
@@ -223,16 +223,27 @@ second copy.
   disk budget.
 - Pass the returned `cleanup_token` unchanged to safe removal or cleanup. Never
   add `--discard-dirty` or `--delete-unmerged` without explicit user or
-  operator authority; preserve work when safe cleanup refuses it.
-- Recover a crashed agent before reuse or cleanup: confirm the child process is
-  gone, clear the stranded `run` or allocation lock with `simgit unlock
-  <path>`, then reuse or safely remove the workspace. `simgit unlock` succeeds
+  operator authority; preserve work when safe cleanup refuses it. For a dirty
+  worktree, offer `room remove --commit -m <message>`, which commits the
+  leftovers to its branch before removing it; ask first, since it writes a
+  commit.
+- Removal reclaims only what is inside the worktree, so keep build output
+  (`target/`, `node_modules`, virtualenvs) inside it. Remove a persistent
+  worktree, such as one kept for a pull request's review, once its branch
+  merges or closes. Delete a merged generated branch with `--delete-branch`
+  while the token still resolves, or `agent/<uuid>` branches pile up.
+- Recover a crashed agent before reuse or cleanup: confirm the child process,
+  and every process left in its process group, is gone, then clear the
+  stranded `run` or allocation lock with `room unlock <path>`, then reuse or
+  safely remove the workspace. `room unlock` succeeds
   on a target that is not locked or no longer exists, refuses a lock set with
-  `git worktree lock`, and `simgit remove` on an already-absent
+  `git worktree lock`, and `room remove` on an already-absent
   target succeeds and reports `already_absent: true`, so retried cleanup is
   safe.
+- Installing or upgrading room (`room update`, `brew upgrade`) needs the
+  user's approval; `room update --check` only reports.
 - Agents commit normally and integrate their branches through normal Git
-  merges. simgit supplies isolated worktrees, not a replacement merge or
+  merges. room supplies isolated worktrees, not a replacement merge or
   coordination protocol.
 
 `CLAUDE.md` and other agent configuration files should reference this same

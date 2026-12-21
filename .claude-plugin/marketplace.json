@@ -1,17 +1,17 @@
 {
-  "name": "simgit",
+  "name": "room",
   "owner": {
     "name": "abendrothj"
   },
   "plugins": [
     {
-      "name": "simgit",
+      "name": "room",
       "source": {
         "source": "url",
-        "url": "https://github.com/abendrothj/simgit.git",
+        "url": "https://github.com/abendrothj/room.git",
         "ref": "v0.5.0"
       },
-      "description": "simgit worktree storage for Claude Code and Codex"
+      "description": "room worktree storage for Claude Code"
     }
   ]
 }

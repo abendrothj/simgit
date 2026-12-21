@@ -5,8 +5,8 @@
 set -euo pipefail
 
 # Unique per run, so a leftover mount or image from another run is never reused.
-mnt="$(mktemp -d /tmp/simgit-reflink-mnt.XXXXXX)"
-image="$(mktemp /tmp/simgit-reflink-img.XXXXXX)"
+mnt="$(mktemp -d /tmp/room-reflink-mnt.XXXXXX)"
+image="$(mktemp /tmp/room-reflink-img.XXXXXX)"
 # The image goes even when the unmount fails; a lazy unmount is the fallback.
 cleanup() {
     sudo umount "$mnt" 2>/dev/null || sudo umount -l "$mnt" 2>/dev/null || true
@@ -33,6 +33,6 @@ fi
 sudo chown "$(id -u):$(id -g)" "$mnt"
 mkdir -p "$mnt/tmp"
 export TMPDIR="$mnt/tmp"
-export SIMGIT_REQUIRE_REFLINK=1
-export SIMGIT_POPULATE=reflink
+export ROOM_REQUIRE_REFLINK=1
+export ROOM_POPULATE=reflink
 cargo test --all --locked

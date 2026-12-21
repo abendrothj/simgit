@@ -1,0 +1,384 @@
+//! Command launch and workspace selection, independent of the chosen agent.
+
+use super::render::{links, Wording};
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
+use crate::worktree::registry::{list_in, WorktreeEntry};
+use crate::worktree::reuse::{check_reuse, hold, reattach, refuse_lifetime_on_main, Resolved};
+use crate::worktree::{shell_quote, RepoContext};
+use crate::worktree::{Lock, LockHolder, Repo, ReuseOptions, Workspace, Worktree};
+use crate::{kill, signal};
+use anyhow::{bail, Context, Result};
+use clap::Args;
+use std::ffi::{c_int, OsString};
+use std::io::{self, IsTerminal, Write};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+#[derive(Args)]
+pub struct WorktreeRun {
+    /// Branch to create or reuse. Omit to choose an existing workspace.
+    pub branch: Option<String>,
+
+    /// Worktree path. Defaults to a slug of the branch under
+    /// `../.room/<repo>/`.
+    #[arg(long)]
+    pub path: Option<PathBuf>,
+
+    /// Commit-ish to start from. Defaults to HEAD.
+    #[arg(long)]
+    pub base: Option<String>,
+
+    /// Check out only these directories (Git cone-mode sparse checkout).
+    /// Repeatable, and creation-only like `--base`.
+    #[arg(long = "sparse", value_name = "DIR")]
+    pub sparse: Vec<String>,
+
+    /// Fail instead of using a normal Git checkout when CoW is unavailable.
+    #[arg(long)]
+    pub require_cow: bool,
+
+    /// Explicitly keep the workspace persistent (the default for new worktrees).
+    #[arg(long, conflicts_with = "ephemeral")]
+    pub persistent: bool,
+
+    /// Mark the workspace as disposable for GC.
+    #[arg(long)]
+    pub ephemeral: bool,
+
+    /// Command and arguments to execute in the worktree.
+    #[arg(required = true, last = true)]
+    pub command: Vec<OsString>,
+}
+
+pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
+    if json {
+        bail!("--json is not supported with `run` because command output is streamed");
+    }
+    let cwd = std::env::current_dir()?;
+    let repo = Repo::discover(&cwd)?;
+    let options = ReuseOptions {
+        path: args.path.map(|path| cwd.join(path)),
+        base: args.base,
+        sparse: args.sparse,
+        require_cow: args.require_cow,
+        ephemeral: match (args.ephemeral, args.persistent) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
+    };
+    // A launcher killed outright leaves its lock in place; `room unlock`
+    // clears it, and refuses while the recorded launcher process is still alive.
+    let (branch, workspace) = match args.branch {
+        Some(branch) => {
+            let workspace = repo.reuse_or_add(&branch, &options)?;
+            (Some(branch), workspace)
+        }
+        None => {
+            if options.base.is_some() || options.require_cow || !options.sparse.is_empty() {
+                bail!(
+                    "--base, --require-cow and --sparse require an explicit branch to create a worktree"
+                );
+            }
+            let context = repo.context()?;
+            let (branch, resolved) = pick_worktree(context, &options)?;
+            (branch, hold(context, resolved, options.ephemeral)?)
+        }
+    };
+    if let Some(created) = &workspace.created {
+        for warning in &created.warnings {
+            eprintln!("{}", super::render::warning(warning));
+        }
+        eprintln!("mode: {}", created.mode.label());
+    }
+    let Workspace {
+        path: target, lock, ..
+    } = workspace;
+    eprintln!(
+        "worktree: {} (branch: {})",
+        target.display(),
+        branch.as_deref().unwrap_or("(detached)")
+    );
+    let (program, command_args) = args.command.split_first().context("command is required")?;
+    let spawned = run_to_completion(
+        Command::new(program)
+            .args(command_args)
+            .current_dir(&target)
+            // Shells and tools trust $PWD over the real directory.
+            .env("PWD", &target),
+    );
+    // The child's outcome matters more than a lock that would not come off.
+    if let Err(error) = lock.release() {
+        eprintln!(
+            "could not unlock worktree: {error:#}\nrelease it with: room unlock {}",
+            shell_quote(&target)
+        );
+    }
+    let status = match spawned {
+        Ok(status) => status,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Exit the way a shell does for a missing command, so a caller
+            // can tell "not found" from a command that ran and failed.
+            eprintln!(
+                "Error: command not found: {}\nworkspace retained at {}",
+                program.to_string_lossy(),
+                target.display()
+            );
+            io::stdout().flush()?;
+            io::stderr().flush()?;
+            std::process::exit(127);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // A shell's 126: the command exists but cannot be executed.
+            eprintln!(
+                "Error: command not executable: {} (workspace retained at {})",
+                program.to_string_lossy(),
+                target.display()
+            );
+            io::stdout().flush()?;
+            io::stderr().flush()?;
+            std::process::exit(126);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "run '{}' in {}",
+                    program.to_string_lossy(),
+                    target.display()
+                )
+            })
+        }
+    };
+    if !status.success() {
+        // Collapsing every failure to 1 defeats `room run … && git merge …`
+        // and hides a child shell's 127. The lock is released and nothing
+        // else is outstanding, so this process can adopt the child's status;
+        // the retained-workspace notice stays on stderr.
+        eprintln!(
+            "command exited with {status}; worktree retained at {}",
+            target.display()
+        );
+        io::stdout().flush()?;
+        io::stderr().flush()?;
+        std::process::exit(child_exit_code(&status));
+    }
+    Ok(())
+}
+
+// Signal numbers and `pthread_sigmask` operations as libc defines them on the
+// supported targets. Linux numbers SIGCHLD and the operations differently from
+// macOS and the BSDs.
+const SIGHUP: c_int = 1;
+const SIGINT: c_int = 2;
+const SIGQUIT: c_int = 3;
+const SIGTERM: c_int = 15;
+#[cfg(target_os = "linux")]
+const SIGCHLD: c_int = 17;
+#[cfg(not(target_os = "linux"))]
+const SIGCHLD: c_int = 20;
+#[cfg(target_os = "linux")]
+const SIG_BLOCK: c_int = 0;
+#[cfg(not(target_os = "linux"))]
+const SIG_BLOCK: c_int = 1;
+#[cfg(target_os = "linux")]
+const SIG_SETMASK: c_int = 2;
+#[cfg(not(target_os = "linux"))]
+const SIG_SETMASK: c_int = 3;
+const SIG_IGN: usize = 1;
+
+/// Room for a `sigset_t`, which is 4 bytes on macOS and 128 on Linux. Only
+/// libc's own functions read or write it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SigSet([u64; 16]);
+
+extern "C" {
+    fn sigemptyset(set: *mut SigSet) -> c_int;
+    fn sigaddset(set: *mut SigSet, signum: c_int) -> c_int;
+    fn sigdelset(set: *mut SigSet, signum: c_int) -> c_int;
+    fn pthread_sigmask(how: c_int, set: *const SigSet, old: *mut SigSet) -> c_int;
+    fn sigsuspend(mask: *const SigSet) -> c_int;
+}
+
+/// The pid of the child `run_to_completion` waits for, read by `forward`.
+static CHILD: AtomicI32 = AtomicI32::new(0);
+
+/// Pass SIGTERM or SIGHUP on to the child. Async-signal-safe: it only loads an
+/// atomic and calls `kill`. Any errno `kill` sets is never read, because this
+/// runs only inside `sigsuspend`.
+extern "C" fn forward(signum: c_int) {
+    let pid = CHILD.load(Ordering::SeqCst);
+    if pid > 0 {
+        // SAFETY: `kill` takes two integers and dereferences nothing.
+        unsafe { kill(pid, signum) };
+    }
+}
+
+/// Wakes `sigsuspend` when the child changes state; the loop checks which.
+extern "C" fn child_changed(_: c_int) {}
+
+/// Run `command` the way a shell runs a foreground job, so that the signals a
+/// terminal or service manager sends cannot keep this process from releasing
+/// its lock afterwards.
+///
+/// Call it once, as the process's last child: the signal setup is
+/// process-global and stays until exit, and it relies on there being no other
+/// threads that could take these signals outside `sigsuspend`.
+///
+/// Ctrl-C and Ctrl-\ reach the child through the terminal's process group, so
+/// this process ignores SIGINT and SIGQUIT and leaves the outcome to the child.
+/// SIGTERM and SIGHUP sent to this process alone are forwarded to the child.
+fn run_to_completion(command: &mut Command) -> io::Result<ExitStatus> {
+    let mut handled = SigSet([0; 16]);
+    let mut waiting = SigSet([0; 16]);
+    // SAFETY: both sets are owned, writable and large enough for a `sigset_t`,
+    // and every signal number is valid, so these calls only fill in the sets
+    // and the mask. Handlers are installed only once the child exists.
+    let failed = unsafe {
+        sigemptyset(&mut handled);
+        for signum in [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGCHLD] {
+            sigaddset(&mut handled, signum);
+        }
+        pthread_sigmask(SIG_BLOCK, &handled, &mut waiting)
+    };
+    if failed != 0 {
+        return Err(io::Error::from_raw_os_error(failed));
+    }
+    // These stay blocked until this process exits, and are taken only inside
+    // `sigsuspend`, so none can interrupt the lock's release. The child gets
+    // the dispositions this process inherited, since its own are set only
+    // after the spawn, and the mask back, since std passes the blocked one on.
+    let inherited = waiting;
+    // SAFETY: the closure runs between fork and exec and only calls
+    // `pthread_sigmask`, which is async-signal-safe, on a set it owns.
+    unsafe {
+        command.pre_exec(
+            move || match pthread_sigmask(SIG_SETMASK, &inherited, null_mut()) {
+                0 => Ok(()),
+                error => Err(io::Error::from_raw_os_error(error)),
+            },
+        );
+    }
+    let mut child = command.spawn()?;
+    CHILD.store(child.id() as i32, Ordering::SeqCst);
+    // SAFETY: the handlers are `extern "C" fn(c_int)` that only touch an
+    // atomic and call `kill`; `SIG_IGN` is a reserved value, not a pointer.
+    unsafe {
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        signal(SIGTERM, forward as extern "C" fn(c_int) as usize);
+        signal(SIGHUP, forward as extern "C" fn(c_int) as usize);
+        signal(SIGCHLD, child_changed as extern "C" fn(c_int) as usize);
+        sigdelset(&mut waiting, SIGCHLD);
+    }
+    loop {
+        // The child is reaped only here, with the signals blocked, so `forward`
+        // never signals a pid that has been reused.
+        if let Some(status) = child.try_wait()? {
+            CHILD.store(0, Ordering::SeqCst);
+            return Ok(status);
+        }
+        // SAFETY: `waiting` is the mask this process had, minus SIGCHLD; the
+        // call returns once a handler has run.
+        unsafe { sigsuspend(&waiting) };
+    }
+}
+
+/// The status a shell reports for a finished child: its own exit code, or
+/// `128 + signal` when a signal killed it.
+fn child_exit_code(status: &ExitStatus) -> i32 {
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+/// Ask which existing workspace to run in. A choice that cannot be launched
+/// into is explained and asked again; one deleted by hand is created again.
+fn pick_worktree(repo: &RepoContext, options: &ReuseOptions) -> Result<(Option<String>, Resolved)> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        bail!(
+            "workspace selection requires a terminal; pass a branch: room run <branch> -- <command>"
+        );
+    }
+    let entries = list_in(repo)?;
+    if entries.is_empty() {
+        bail!("no workspaces found; create one with room run <branch> -- <command>");
+    }
+    eprintln!("Choose a workspace:");
+    // An overlay's directory is remountable (not `gone`), and a live room
+    // process's lock means it is populating the directory.
+    let missing = |entry: &Worktree| {
+        let populating = matches!(
+            entry.lock,
+            Some(Lock {
+                holder: Some(LockHolder::Room {
+                    pid: Some(_),
+                    alive: true
+                }),
+                ..
+            })
+        );
+        entry.gone && !populating
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        let marker = if missing(entry) { " [missing]" } else { "" };
+        eprintln!("  {}. {}{marker}", index + 1, super::describe(entry));
+    }
+    loop {
+        eprint!("Workspace [1-{}], or q to cancel: ", entries.len());
+        io::stderr().flush()?;
+        let mut answer = String::new();
+        if io::stdin().read_line(&mut answer)? == 0 || answer.trim().eq_ignore_ascii_case("q") {
+            // Deliberate cancellation is not a failure to report as one; exit
+            // the way interactive tools do on an aborted prompt.
+            eprintln!("cancelled");
+            std::process::exit(130);
+        }
+        if let Ok(number) = answer.trim().parse::<usize>() {
+            if (1..=entries.len()).contains(&number) {
+                let entry = &entries[number - 1];
+                let branch = entry.branch.clone();
+                check_reuse(options, branch.as_deref(), &entry.path)?;
+                // A workspace that is in use cannot be launched into, but an
+                // unavailable choice is no reason to abandon the prompt: say
+                // why and re-ask, exactly as an out-of-range number does.
+                let chosen =
+                    refuse_lifetime_on_main(repo, options.ephemeral.is_some(), &entry.path)
+                        .and_then(|()| {
+                            if !missing(entry) {
+                                return ensure_unlocked(repo, &entry.path)
+                                    .and_then(|lock| refuse_unfinished(repo, &lock, &entry.path))
+                                    .map(|()| Resolved::Existing(entry.path.clone()));
+                            }
+                            let claim = match &branch {
+                                Some(name) => Some(BranchClaim::acquire(repo, name)?),
+                                None => None,
+                            };
+                            let registered = WorktreeEntry {
+                                path: entry.path.clone(),
+                                head: entry.head.clone(),
+                                branch: branch.as_ref().map(|name| format!("refs/heads/{name}")),
+                                is_main: entry.main,
+                            };
+                            reattach(repo, &registered, options, claim).map(Resolved::Created)
+                        });
+                match chosen {
+                    Ok(resolved) => return Ok((branch, resolved)),
+                    Err(reason) => {
+                        eprintln!("{}", links(&reason, Wording::Cli).join(": "));
+                        eprintln!("Choose another workspace.");
+                        continue;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "Enter a number from 1 to {}, or q to cancel.",
+            entries.len()
+        );
+    }
+}

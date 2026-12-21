@@ -41,11 +41,11 @@ jobs:
           sudo apt-get update && sudo apt-get install -y minisign
           cd "$RUNNER_TEMP"
           minisign -G -W -p throwaway.pub -s throwaway.key
-          printf '%064d  sg-x86_64-unknown-linux-gnu.tar.gz\n' 0 > SHA256SUMS
-          minisign -S -s throwaway.key -m SHA256SUMS -t "simgit test"
+          printf '%064d  room-x86_64-unknown-linux-gnu.tar.gz\n' 0 > SHA256SUMS
+          minisign -S -s throwaway.key -m SHA256SUMS -t "room test"
           minisign -V -p throwaway.pub -m SHA256SUMS
-          test "$(wc -l < "$GITHUB_WORKSPACE/sg/minisign.pub")" -eq 2
-          sed -n 2p "$GITHUB_WORKSPACE/sg/minisign.pub" | grep -Eq '^RW[A-Za-z0-9+/]{54}$'
+          test "$(wc -l < "$GITHUB_WORKSPACE/room/minisign.pub")" -eq 2
+          sed -n 2p "$GITHUB_WORKSPACE/room/minisign.pub" | grep -Eq '^RW[A-Za-z0-9+/]{54}$'
 
   test:
     strategy:
@@ -64,8 +64,8 @@ jobs:
       - run: python3 tests/cli_picker.py
 
   minimums:
-    # The oldest Rust (rust-version) and Git that simgit supports, in one
-    # image: Rust 1.89 on Debian bookworm, whose Git is 2.39. simgit's own
+    # The oldest Rust (rust-version) and Git that room supports, in one
+    # image: Rust 1.89 on Debian bookworm, whose Git is 2.39. room's own
     # floor is Git 2.36, for `git worktree list -z`.
     runs-on: ubuntu-latest
     container: rust:1.89-bookworm
@@ -99,7 +99,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y fuse-overlayfs
       - run: cargo build --release --locked
       - name: Overlay integration test
-        run: SG="$PWD/target/release/sg" bash tests/overlay_integration.sh
+        run: ROOM="$PWD/target/release/room" bash tests/overlay_integration.sh
 
   linux-arm64:
     runs-on: ubuntu-latest
@@ -116,4 +116,4 @@ jobs:
       - name: Cross-build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --locked --target aarch64-unknown-linux-gnu -p simgit-cli
+        run: cargo build --release --locked --target aarch64-unknown-linux-gnu -p roomtree

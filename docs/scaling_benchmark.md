@@ -1,6 +1,6 @@
-# Scaling benchmark — native CoW simgit worktrees vs `git worktree`
+# Scaling benchmark — native CoW room worktrees vs `git worktree`
 
-`simgit add` is now a thin wrapper around real Git linked worktrees. It uses
+`room add` is now a thin wrapper around real Git linked worktrees. It uses
 the same local filesystem and Git code paths as `git worktree`, but populates
 each checkout from one immutable baseline using APFS clones or Linux reflinks.
 There is no daemon, mount, synthetic `.git`, delta capture, or second commit.
@@ -21,7 +21,7 @@ other processes write to the same volume.
 - cold sequential creation time for N worktrees.
 
 The source repository exists before each measurement and is excluded from both
-disk figures. The simgit figure includes its one cached baseline and all linked
+disk figures. The room figure includes its one cached baseline and all linked
 worktrees. `tests/bench_worktree_io.py` separately warms both trees, alternates
 measurement order, and compares ordinary file operations.
 
@@ -33,22 +33,22 @@ still hold.
 
 macOS/APFS, 400 files, **67.2 MiB per checkout**, July 2, 2026:
 
-| Worktrees | Git `du` | `simgit` `du` | Git setup | `simgit` setup |
+| Worktrees | Git `du` | `room` `du` | Git setup | `room` setup |
 |---:|---:|---:|---:|---:|
 | 1 | 67.2 MiB | 134.4 MiB | 0.25 s | 0.74 s |
 | 2 | 134.4 MiB | 201.6 MiB | 0.45 s | 1.23 s |
 | 4 | 268.8 MiB | 336.0 MiB | 0.86 s | 2.24 s |
 | 8 | 537.5 MiB | 604.7 MiB | 1.66 s | 4.06 s |
 
-The `simgit` `du` total is approximately `(N + 1) × tree`: N worktree paths plus
+The `room` `du` total is approximately `(N + 1) × tree`: N worktree paths plus
 one baseline path. That is expected clone accounting, not N+1 physical copies.
 Cold creation is slower because the first add creates one native checkout for
 the baseline and each add performs both Git registration and a recursive clone
 operation. The trade is setup latency for steady-state disk reduction; agents
 do not pay an I/O virtualization tax after creation.
 
-The same run's `df` deltas ranged from 46–51 MiB for `simgit` and 46–530 MiB for
-Git. The non-monotonic `simgit` values demonstrate the noise floor of volume-wide
+The same run's `df` deltas ranged from 46–51 MiB for `room` and 46–530 MiB for
+Git. The non-monotonic `room` values demonstrate the noise floor of volume-wide
 accounting; use the larger dedicated run below for the disk ratio.
 
 ### Physical allocation
@@ -58,7 +58,7 @@ Two dedicated APFS runs, **300 MiB tree and 8 worktrees**:
 | Path | `du`-accounted | Physical allocation delta | Setup |
 |---|---:|---:|---:|
 | Git worktrees | 2404.7 MiB | 2405.9–2583.4 MiB | 6.32–6.66 s |
-| native CoW simgit worktrees | 2705.3 MiB | 301.2 MiB | 14.10–14.15 s |
+| native CoW room worktrees | 2705.3 MiB | 301.2 MiB | 14.10–14.15 s |
 
 `du` remains intentionally shown because it catches accidental extra trees,
 but the physical allocation delta is the result that tests extent sharing.
@@ -80,9 +80,9 @@ tracked content** — with 8 worktrees on APFS, two runs each, September 8, 2026
 | Path | Physical allocation delta | Per worktree | Cold setup |
 |---|---:|---:|---:|
 | Git worktrees | 4534–4536 MiB | 567 MiB | 14.0–14.2 s |
-| simgit worktrees | 640–650 MiB | 9.8–10.8 MiB after the baseline | 6.4–7.0 s |
+| room worktrees | 640–650 MiB | 9.8–10.8 MiB after the baseline | 6.4–7.0 s |
 
-The `simgit` figure is one materialized baseline (553 MiB) plus ~10 MiB of
+The `room` figure is one materialized baseline (553 MiB) plus ~10 MiB of
 per-worktree metadata, so total disk is `tree + N × 10 MiB` against
 `N × 567 MiB` here. That per-worktree constant is repository-specific — see
 [what a worktree actually costs](#what-a-worktree-actually-costs) — and
@@ -118,7 +118,7 @@ Nothing Git offers under relaxed stat settings persists strict-usable stat
 data: it only records stat information for entries it decides to inspect.
 `--really-refresh` does record it, but pays the full rehash to get there.
 
-So simgit rewrites the stat fields itself. `checkout-index -u` records the
+So room rewrites the stat fields itself. `checkout-index -u` records the
 baseline's stat data when the baseline is materialized; copying that index and
 re-recording ctime, mtime, dev, ino, uid and gid from the clone costs one
 `lstat` per entry and no content reads. The result is **byte-for-byte
@@ -126,7 +126,7 @@ identical to the index `git update-index --really-refresh` writes** — pinned
 by `adopted_stat_data_equals_gits_own_refresh` — and Git's strict staleness
 checks are left untouched. Per worktree on vscode, warm baseline:
 
-| Path | `simgit add` | First `git status` |
+| Path | `room add` | First `git status` |
 |---|---:|---:|
 | per-file clone + `read-tree` | 5.87 s | 0.10 s |
 | whole-tree clone + adopted index | 0.56 s | 0.11 s |
@@ -134,14 +134,14 @@ checks are left untouched. Per worktree on vscode, warm baseline:
 ### What a worktree actually costs
 
 The marginal worktree is filesystem and Git-index metadata. Measured end to
-end (`simgit add`, warm baseline, `df` deltas over four worktrees, twice
+end (`room add`, warm baseline, `df` deltas over four worktrees, twice
 for the real repositories):
 
 | Repository | Entries | Avg path | Per worktree | B/entry | Index B/entry | % of tree |
 |---|---:|---:|---:|---:|---:|---:|
 | `microsoft/vscode` | 23,122 | 68.5 | 9.8–10.8 MiB | 446 | 116 | 1.1% |
 | `git/git` | 5,075 | 27.2 | ~2.2 MiB | 456 | 91 | 3.1% |
-| simgit itself | 43 | 20.7 | 57 KiB | 1357 | 71 | 0.5% |
+| room itself | 43 | 20.7 | 57 KiB | 1357 | 71 | 0.5% |
 | 100k × 4 KiB synthetic | 101,001 | 10.8 | 37.5–38.3 MiB | 389 | 79 | 9.4% |
 | 200 × 8 MiB synthetic | 205 | 6.5 | 107 KiB | 534 | 71 | 0.007% |
 
@@ -171,7 +171,7 @@ name, so both grow with it. At a fixed 5,000 files:
 
 **Entry count** sets the multiplier, and **a fixed ~60 KiB** per worktree
 covers the linked-worktree admin directory — measured at 67 KiB for a
-single-file repository, which is why simgit's own 43-entry tree shows an
+single-file repository, which is why room's own 43-entry tree shows an
 outlying 1357 B/entry.
 
 So: `per worktree ≈ 60 KiB + entries × (dirent + index bytes)`, where the
@@ -184,12 +184,12 @@ technique pays least.
 > An earlier revision of this section reported ~0.30 KiB per path from
 > `clonefile`-only measurements, which omitted the per-worktree Git index copy
 > — 20–26% of the real cost — and did not test path length. The figures above
-> measure `simgit add` end to end.
+> measure `room add` end to end.
 
 Baselines published before stat adoption carry no index and fall back to the
 per-file path, as does Linux, which has no directory-level reflink.
 
-Thanks to @pasteley ([#20](https://github.com/abendrothj/simgit/issues/20))
+Thanks to @pasteley ([#20](https://github.com/abendrothj/room/issues/20))
 for measuring this on a 256,886-path monorepo and identifying both halves.
 
 > **Correction.** An earlier revision of this document claimed 1.2 s per
@@ -213,7 +213,7 @@ Evaluated:
 | `fuse-overlayfs` mode (Linux) | `upperdir` starts empty, so no per-file metadata at any entry count. Trades FUSE read overhead. Unmeasured. |
 | `core.splitIndex` | No effect. The shared base is written into the *worktree's own* git dir (`.git/worktrees/<name>/sharedindex.*`), not the common dir, so nothing is shared between worktrees. |
 | Index version 4 (path compression) | 7.91 → 6.64 MiB on short paths: 16% of the index, 3% of the total. Not worth teaching the stat patcher prefix-compressed paths. |
-| Hard links instead of clones | Rejected: a write through a hard link mutates every worktree, which is the failure simgit exists to prevent. |
+| Hard links instead of clones | Rejected: a write through a hard link mutates every worktree, which is the failure room exists to prevent. |
 
 `--sparse` writes the cone patterns while the worktree's index is still empty,
 so Git checks nothing out from the object store, clones each requested
@@ -235,7 +235,7 @@ order in which `sparse-checkout set` materializes files itself.
 
 Hot-cache microbenchmark, 1,000 files × 16 KiB, six alternating rounds:
 
-| Operation | Git worktree | native CoW `simgit` | Interpretation |
+| Operation | Git worktree | native CoW `room` | Interpretation |
 |---|---:|---:|---|
 | `stat()` | 1.45–2.03 µs/file | 1.66–2.05 µs/file | overlapping ranges |
 | open + read 4 KiB | 10.81–12.25 µs/file | 10.91–12.56 µs/file | overlapping ranges |
@@ -251,7 +251,7 @@ converge toward the Git worktree result.
 
 ```text
 Git physical disk    ≈ N × full tree
-simgit physical disk ≈ one cached baseline
+room physical disk ≈ one cached baseline
                        + private blocks changed in each worktree
                        + compressed Git objects created by commits
 ```
@@ -266,7 +266,7 @@ of the sharing.
 | Approach | Agent I/O | Physical disk | Git/tool integration | Operational complexity | Best fit |
 |---|---|---|---|---|---|
 | Plain Git worktrees | Native; no first-write split | `N × tree` | Exact | Lowest | Few worktrees or small repos |
-| **Native CoW linked worktrees (`simgit add`)** | Native reads; first write splits extents | `1 × baseline + changed extents` | Exact; real `.git/worktrees` entries | Low | Default for many local agents |
+| **Native CoW linked worktrees (`room add`)** | Native reads; first write splits extents | `1 × baseline + changed extents` | Exact; real `.git/worktrees` entries | Low | Default for many local agents |
 | Daemon native-CoW sessions | Native reads; capture/commit overhead | Baseline + changed extents + captured deltas | Synthetic Git proxy | Medium | Path leases, RPC lifecycle, telemetry |
 | Linux overlayfs | Lookup/overlay tax; whole-file copy-up | One lower + changed upper files | Good but mount-sensitive | Medium/high; privileges and whiteouts | Controlled Linux hosts |
 | FUSE/NFS/WinFSP VFS | Every operation crosses userspace/RPC | Git objects + deltas | Requires proxy behavior | Highest | Synchronous write-time rejection |
@@ -281,7 +281,7 @@ platform and latency costs.
 
 ## Platform behavior
 
-| OS/filesystem | `simgit add` population | Result |
+| OS/filesystem | `room add` population | Result |
 |---|---|---|
 | macOS on APFS | `cp -c` clonefile | CoW disk sharing |
 | Linux on reflink-capable Btrfs/XFS | `cp --reflink=always` | CoW disk sharing |
@@ -289,8 +289,8 @@ platform and latency costs.
 | Linux without reflinks or `fuse-overlayfs` | capability probes fail | normal Git checkout fallback |
 | Windows | intentionally unsupported (ordinary NTFS lacks the required general reflink primitive) | use Git worktrees or WSL |
 
-Use `simgit add --require-cow ...` in automation when falling back to N full
-checkouts would violate a disk budget. `simgit prune` removes baselines unused
+Use `room add --require-cow ...` in automation when falling back to N full
+checkouts would violate a disk budget. `room prune` removes baselines unused
 for seven days or whose commit no ref reaches any more; active overlay lowerdirs
 remain protected even with `--all`.
 
@@ -300,17 +300,17 @@ Measurements recorded before July 2, 2026 exercised the daemon session/VFS or
 daemon-managed CoW architecture. Those results remain useful for comparing
 filesystem approaches, but they are not evidence for the current native
 linked-worktree control plane. In particular, old 15–46% read/metadata
-overheads and duplicate commit-capture costs do not apply to simgit's native
+overheads and duplicate commit-capture costs do not apply to room's native
 linked worktrees now.
 
 ## Reproduce
 
 ```bash
-cargo build -p simgit-cli
+cargo build -p roomtree
 bash tests/bench_scaling.sh
 
-# For the I/O comparison, create equivalent untouched git and simgit worktrees:
-python3 tests/bench_worktree_io.py /path/to/git-wt /path/to/simgit-wt
+# For the I/O comparison, create equivalent untouched git and room worktrees:
+python3 tests/bench_worktree_io.py /path/to/git-wt /path/to/room-wt
 ```
 
 Use a tree of several hundred MiB for meaningful physical-allocation deltas and

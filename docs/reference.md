@@ -1,10 +1,12 @@
-# simgit reference
+# room reference
 
 Detailed semantics for the flat command surface
-(`simgit [--json] doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`).
+(`room [--json] doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`).
 [README.md](../README.md) is the overview; this file is the contract each
-command actually implements. `simgit` is the canonical executable and `sg` is an
-equivalent alias; examples use `simgit`.
+command actually implements. `room` is the executable; `simgit`, its old name,
+is an alias kept for a release or two. Examples use `room`. Each `ROOM_*`
+environment variable below is also read under its old name, `SIMGIT_*`, when
+the new one is unset.
 
 ## Removal and unlock semantics
 
@@ -54,7 +56,7 @@ includes the residue of an interrupted teardown: Git can delete a worktree's
 contents and its registration and still fail to unlink the directory itself, and
 the empty directory left behind is reported as already absent (and deleted when
 the filesystem now permits it) rather than mistaken for a live worktree. A
-directory at that path that still holds files is refused instead — simgit does
+directory at that path that still holds files is refused instead — room does
 not delete directories it does not manage. With `--delete-branch` the
 idempotence holds only for the branch-name form, which still deletes a leftover
 branch of that name: a path with no worktree cannot name a branch, so
@@ -73,7 +75,7 @@ hold the only copy of a commit. So one whose index differs from its HEAD
 progress, that holds a submodule repository, or that has refs of its own counts
 as dirty: `remove` refuses it without `--discard-dirty`, and the error names
 the commands that show what is staged and which refs it holds. A submodule
-repository counts even when every commit in it is pushed, since simgit cannot
+repository counts even when every commit in it is pushed, since room cannot
 tell that without asking the remote: a hand-deleted worktree whose submodules
 were initialized always needs `--discard-dirty`. Two other such registrations are refused and kept
 whatever the flags: a locked one, since `git worktree lock` exists to protect a
@@ -87,25 +89,24 @@ not locked, and a target that no longer exists at all, both exit 0 and report
 `was_locked: false`. A worktree deleted by hand that Git still registers is
 found through the registry by its path as well as its branch, so a stranded lock
 on it is cleared rather than reported as absent. Crash recovery can call it
-unconditionally. It clears only locks simgit wrote (see [Run locks and
+unconditionally. It clears only locks room wrote (see [Run locks and
 recovery](#run-locks-and-recovery)).
 
 ## `hook`
 
 ```sh
-simgit hook claude-code --requires <version> [--discard-dirty]
+room hook claude-code --requires <version> [--discard-dirty]
 ```
 
-Adapts a Claude Code hook to simgit's worktrees: it reads one hook payload on
+Adapts a Claude Code hook to room's worktrees: it reads one hook payload on
 stdin and acts on its `hook_event_name`. `claude-code` is the only provider.
-The Claude Code plugin runs it, in Codex too; see [Claude Code](agent-integration.md#claude-code)
-and [Codex](agent-integration.md#codex) for install, behaviour and limits. Do
-not run it by hand.
+The Claude Code plugin runs it; see [Claude Code](agent-integration.md#claude-code)
+for install, behaviour and limits. Do not run it by hand.
 
-- `--requires <version>` exits 1 with one stderr line when the running simgit
+- `--requires <version>` exits 1 with one stderr line when the running room
   is older than the `X.Y.Z` given. A newer one is accepted. The check runs
-  before the other arguments are parsed, so a newer plugin's flag this simgit
-  does not know still gets the "requires simgit >= X" line, not a usage error.
+  before the other arguments are parsed, so a newer plugin's flag this room
+  does not know still gets the "requires room >= X" line, not a usage error.
 - `--discard-dirty` lets `WorktreeRemove` discard uncommitted work, as Claude
   Code's own `git worktree remove --force` does. Without it `hook` never
   discards. Untracked and uncommitted files are discarded; gitignored files go
@@ -114,8 +115,10 @@ not run it by hand.
 - Exit codes are 0 and 1. clap usage errors, such as an unknown subcommand,
   exit 2.
 
-Branches are `simgit/<name>`, checked with `git check-ref-format --branch`; a
-subagent's is `simgit/agent-<agent_id>`. New worktrees start at
+Branches are `room-agent/<name>`, checked with `git check-ref-format --branch`; a
+subagent's is `room-agent/agent-<agent_id>`. Worktrees simgit made before the
+rename, on `simgit/<name>` branches under `.simgit`, are still the hook's:
+create reuses one, and stop and remove clean it up. New worktrees start at
 `refs/remotes/origin/HEAD` when it exists, else the project's `HEAD` (the worktree
 `$CLAUDE_PROJECT_DIR` names), with no fetch. A name
 matching `pr-<digits>` instead fetches `pull/<n>/head`, or
@@ -127,22 +130,22 @@ with no controlling terminal, so an ssh passphrase or host-key prompt fails at
 once instead of waiting (an ssh agent still works; whether `SSH_ASKPASS` does without a controlling
 terminal has not been tested). A reused `pr-<n>`
 worktree is not refetched. Removing a `pr-<n>` worktree keeps its
-`simgit/pr-<n>` branch: the fetched head is reached from no other local ref,
+`room-agent/pr-<n>` branch: the fetched head is reached from no other local ref,
 so the rule below keeps it until a fetched merge reaches it. Delete it with
-`git branch -D simgit/pr-<n>` once the change no longer needs it. Allocations
+`git branch -D room-agent/pr-<n>` once the change no longer needs it. Allocations
 are persistent.
 
-A name's worktree is the one registered at `simgit/<name>`'s default path (see
+A name's worktree is the one registered at `room-agent/<name>`'s default path (see
 [Where worktrees live](#where-worktrees-live)), whatever branch it is on now:
 switching, renaming or detaching its branch inside it changes nothing for
 `WorktreeCreate` and `WorktreeRemove`. When no worktree is registered there,
-`WorktreeCreate` reuses one on `simgit/<name>` at another path.
+`WorktreeCreate` reuses one on `room-agent/<name>` at another path.
 
 | Event | Action | stdout | Exit |
 |---|---|---|---|
-| `WorktreeCreate` | Under the branch claim: reuse the name's worktree, else the worktree on `simgit/<name>` wherever it is, else attach the branch if it exists, else create it from the base. Never returns the main checkout, and refuses a locked worktree; when the simgit process that locked it, a `run` or an allocation, is gone, the error names `simgit unlock <path>`. A worktree an allocation never finished populating is refused, naming `simgit remove <path> --discard-dirty`. A worktree deleted by hand is created again at its path, on the branch or detached HEAD it had, as `run` does; one whose registration is locked, holds uncommitted work (staged changes, an operation in progress, submodule repositories or refs of its own), or is detached at a commit no ref reaches is kept, and the create fails. | the path only | 1 with one stderr line on failure |
-| `WorktreeRemove` | Only a name's worktree or a worktree on a `simgit/*` branch; others are refused. Removes it (refusing a dirty one without `--discard-dirty`, and a detached one at a commit no ref reaches even with it), then drops its `simgit/*` branch, the one it is on or else the one it was allocated for, if no commit on it is unreached by another ref. No other branch is ever dropped. A path that no longer exists succeeds; if Git still registers it, that one registration is dropped and the branch by the same rule, unless the registration is locked, holds uncommitted work as for `remove`, or is detached at a commit no ref reaches: then both are kept and the hook exits 1, even with `--discard-dirty`. The hook takes no `--commit`, so a refusal names the command that works from a shell: `simgit remove <path> --commit` or `simgit remove <path> --discard-dirty` for uncommitted work, after `git -C <path> switch -c <name>` on a detached worktree, `simgit remove <path>` after keeping a detached commit, and only `--discard-dirty` for a worktree never populated. Each is spelled `cd <main checkout> && simgit ...`, so it works from any directory: simgit finds the repository from the one it runs in, and the hook's worktrees lie outside it. | nothing | 1 when refused or failed |
-| `SubagentStop` | Removes the `simgit/agent-<agent_id>` worktree and branch when it is clean, unlocked and holds no unreached commit. Otherwise keeps it. A worktree deleted by hand has its own registration dropped, and no other, and its branch dropped by the same rule; a registration that is locked or holds uncommitted work as for `remove` is kept, and the stop reports why on one line. It does nothing when the branch is not checked out in a worktree, and does nothing silently when the payload has no `agent_id` or no directory at or above the project has a `.git`. A `.git` that Git refuses is reported on one line. | nothing | always 0 |
+| `WorktreeCreate` | Under the branch claim: reuse the name's worktree, else the worktree on `room-agent/<name>` wherever it is, else attach the branch if it exists, else create it from the base. Never returns the main checkout, and refuses a locked worktree; when the room process that locked it, a `run` or an allocation, is gone, the error names `room unlock <path>`. A worktree an allocation never finished populating is refused, naming `room remove <path> --discard-dirty`. A worktree deleted by hand is created again at its path, on the branch or detached HEAD it had, as `run` does; one whose registration is locked, holds uncommitted work (staged changes, an operation in progress, submodule repositories or refs of its own), or is detached at a commit no ref reaches is kept, and the create fails. | the path only | 1 with one stderr line on failure |
+| `WorktreeRemove` | Only a name's worktree or a worktree on a `room-agent/*` branch; others are refused. Removes it (refusing a dirty one without `--discard-dirty`, and a detached one at a commit no ref reaches even with it), then drops its `room-agent/*` branch, the one it is on or else the one it was allocated for, if no commit on it is unreached by another ref. No other branch is ever dropped. A path that no longer exists succeeds; if Git still registers it, that one registration is dropped and the branch by the same rule, unless the registration is locked, holds uncommitted work as for `remove`, or is detached at a commit no ref reaches: then both are kept and the hook exits 1, even with `--discard-dirty`. The hook takes no `--commit`, so a refusal names the command that works from a shell: `room remove <path> --commit` or `room remove <path> --discard-dirty` for uncommitted work, after `git -C <path> switch -c <name>` on a detached worktree, `room remove <path>` after keeping a detached commit, and only `--discard-dirty` for a worktree never populated. Each is spelled `cd <main checkout> && room ...`, so it works from any directory: room finds the repository from the one it runs in, and the hook's worktrees lie outside it. | nothing | 1 when refused or failed |
+| `SubagentStop` | Removes the `room-agent/agent-<agent_id>` worktree and branch when it is clean, unlocked and holds no unreached commit. Otherwise keeps it. A worktree deleted by hand has its own registration dropped, and no other, and its branch dropped by the same rule; a registration that is locked or holds uncommitted work as for `remove` is kept, and the stop reports why on one line. It does nothing when the branch is not checked out in a worktree, and does nothing silently when the payload has no `agent_id` or no directory at or above the project has a `.git`. A `.git` that Git refuses is reported on one line. | nothing | always 0 |
 | `SessionStart` | Shows the [update notice](#update-notice) when a newer release is out, and starts the daily check; the plugin also uses it to check the version. | `{"systemMessage": …}` when a newer release is out, else nothing | 0 |
 | any other | Nothing. | nothing | 0 |
 
@@ -155,13 +158,14 @@ merged check compares against the main checkout's `HEAD`; `hook` never passes
 
 ## Where worktrees live
 
-New worktrees are created beside the repository, under `../.simgit/<repo>/`;
-`SIMGIT_WORKTREE_ROOT` or `--path` overrides that. The directory name is not the
+New worktrees are created beside the repository, under `../.room/<repo>/`;
+`ROOM_WORKTREE_ROOT` or `--path` overrides that. Worktrees made under simgit's
+`../.simgit/<repo>/` stay where Git records them. The directory name is not the
 branch name: characters Git allows in a branch but a single path component does
 not — `/` above all — are replaced with `-`, and whenever that rewriting changes
 the name an 8-hex digest of the original branch is appended, so distinct
 branches that flatten to the same string still get distinct directories.
-`feat/my-feature` becomes `../.simgit/<repo>/feat-my-feature-c75e230f`, while an
+`feat/my-feature` becomes `../.room/<repo>/feat-my-feature-c75e230f`, while an
 already-safe name like `feature-x` is used as-is. Script against the
 `worktree`/`path` field that `add --json` returns, not against a formula.
 
@@ -173,7 +177,7 @@ checkout, they go beside the Git directory instead. `list` and `doctor`'s
 
 A submodule's checkout lies inside its superproject's working tree, so its
 worktrees go beside the outermost superproject's main checkout instead, under
-`.simgit/<super>/.modules/<submodule path>-<digest>/`, whether simgit runs from
+`.room/<super>/.modules/<submodule path>-<digest>/`, whether room runs from
 the submodule's checkout, a subdirectory of it, or one of its linked worktrees.
 The digest is of the submodule's Git directory, which keeps apart submodules
 with the same name and the copies each superproject worktree checks out.
@@ -189,18 +193,18 @@ succeed. Neither can two for the same branch, whether they create it or attach
 it: the second fails at once instead of waiting. A destination inside the
 source repository is allowed but warned about on stderr: it becomes untracked
 clutter in `git status` and `git clean` can delete it, so pass a path outside
-the repository or set `SIMGIT_WORKTREE_ROOT`.
+the repository or set `ROOM_WORKTREE_ROOT`.
 
 Worktree and repository paths must be valid UTF-8, because `--json` reports
 them as JSON strings. Any other path is refused before anything is created.
 
 `add` creates a branch, so it refuses one that already exists and names the two
-commands that get a worktree for it. `simgit add --attach <branch>` checks the
+commands that get a worktree for it. `room add --attach <branch>` checks the
 existing branch out at its current commit in a new worktree, with the same
 `--json` record as any `add`; it never moves the branch, and it refuses a branch
 that does not exist or that is already checked out in another worktree, naming
 that worktree, because a cleanup token must never name a workspace the caller
-did not create. `simgit run <branch> -- <command>` attaches to the branch's
+did not create. `room run <branch> -- <command>` attaches to the branch's
 registered worktree instead, or creates one when only the branch survives — the
 situation you are in after a `remove` that retained the branch.
 
@@ -209,8 +213,8 @@ the local branch first: `git fetch origin <branch>:<branch>` fast-forwards it an
 refuses when the two have diverged, rather than discarding local commits.
 
 If allocation fails after checking that a branch name is available, something
-outside simgit, such as a plain `git branch`, may have created that name;
-another simgit allocating the same branch fails at once instead. simgit does
+outside room, such as a plain `git branch`, may have created that name;
+another room allocating the same branch fails at once instead. room does
 not force-delete a branch it cannot prove it created. Git may also leave a
 branch behind after a partial `worktree add` failure; inspect any surviving
 branch before retrying or deleting it. After successful registration, a
@@ -223,11 +227,11 @@ refuses to edit files there — so a worktree nested in the git dir is unusable 
 the tools this exists to serve. The worktree itself is still registered in Git's
 normal `.git/worktrees/` registry, and the cached baseline stays internal in
 `.git/simgit/baselines/`. Removing the last worktree also removes the empty
-`.simgit` directory.
+`.room` directory, or simgit's old `.simgit`.
 
 ## What the agent sees
 
-`simgit run` does not emulate Git or intercept Git commands. It launches the
+`room run` does not emulate Git or intercept Git commands. It launches the
 child with its working directory set to a real, registered linked worktree.
 From the agent's perspective it is an ordinary repository: `git status`, `diff`,
 `add`, `commit`, `restore`, `switch`, `merge`, `rebase`, `cherry-pick`, hooks,
@@ -238,7 +242,7 @@ Each worktree has its own files, index, `HEAD`, current branch and in-progress
 merge/rebase state. Git objects, refs, remotes, configuration, hooks and stashes
 are shared with the main repository, exactly as with `git worktree`. That means
 Git will not let two worktrees check out the same branch, and repository-wide
-operations can affect the other worktrees. simgit provides workspace isolation,
+operations can affect the other worktrees. room provides workspace isolation,
 not a security boundary.
 
 When an agent commits, Git writes the commit to the shared object database and
@@ -249,7 +253,7 @@ or rebase it:
 ```bash
 git log agent/auth
 git merge agent/auth
-simgit gc --older-than 0s --delete-branches
+room gc --older-than 0s --delete-branches
 ```
 
 ## Reuse, persistence, and populate backends
@@ -285,11 +289,11 @@ when `remove` would drop it. Otherwise it is kept and the refusal names the
 recovery: a lock is released as its message says, work the registration holds
 (staged changes, an operation in progress, submodule repositories or refs of
 its own) is inspected with the commands named and discarded with
-`simgit remove <branch> --discard-dirty`, and a registration whose state cannot
+`room remove <branch> --discard-dirty`, and a registration whose state cannot
 be read is named as such.
 
 The picker (`run` without a branch) marks such a workspace `[missing]`, except
-while a live simgit process holds its lock, as an allocation does while it
+while a live room process holds its lock, as an allocation does while it
 populates the directory, and choosing it does the same; a detached one is created again detached at its old
 `HEAD`, and refused when no ref reaches that commit, naming
 `git -C <main checkout> branch <name> <commit>` to keep it first. A choice the picker cannot
@@ -297,13 +301,13 @@ launch into (a locked workspace, a refused reattach, or the main checkout with
 `--ephemeral` or `--persistent`) is explained, and the prompt asks again.
 
 `--base` is any revision `git rev-parse` accepts, and defaults to `HEAD`. It is
-resolved in the working tree you run simgit from, so from a linked worktree the
+resolved in the working tree you run room from, so from a linked worktree the
 default is that worktree's `HEAD` (detached is fine) and `HEAD~1` is relative to
 it, not to the main checkout. A branch name or commit resolves the same from
 anywhere. A repository with no commits fails with a message saying so.
-`--require-cow` cannot be combined with `SIMGIT_POPULATE=checkout`.
+`--require-cow` cannot be combined with `ROOM_POPULATE=checkout`.
 
-`SIMGIT_POPULATE` forces the populate backend and accepts exactly one of
+`ROOM_POPULATE` forces the populate backend and accepts exactly one of
 `reflink`, `overlay`, or `checkout`; anything else is rejected by name. That is
 the *request* vocabulary, and it is deliberately not the *result* vocabulary
 that `list` and `add --json` report in `mode`: `reflink` yields `cow-clone`,
@@ -342,7 +346,7 @@ against removal and GC, including `--discard-dirty`. A second `run` in the same
 workspace is refused until the first exits. The lock file records the launcher's
 PID. If the launcher is killed outright (SIGKILL, a crash, or a signal before
 the command has started) the lock is deliberately retained; recover it with
-`simgit unlock [TARGET]`, where TARGET is a workspace path or branch that
+`room unlock [TARGET]`, where TARGET is a workspace path or branch that
 defaults to the workspace containing the current directory. `run`, `remove`
 and `hook` refuse such a lock, and the allocation lock a killed allocation
 leaves (below), saying that its process is no longer running and naming that
@@ -371,13 +375,13 @@ caller's. `run` exits as follows:
 | `2` | `run` rejected its own arguments (a usage error) and started nothing. A command that exits 2 itself is told apart only by the absence of a `mode:` or `worktree:` line on stderr. |
 
 If the lock cannot be removed afterwards, `run` says so on stderr, names
-`simgit unlock`, and still exits with the command's status.
+`room unlock`, and still exits with the command's status.
 
 It clears the lock wherever it lives: a linked worktree's lock is Git's own
 `.git/worktrees/<slug>/locked`, while `.git/simgit-run.lock` is used only when
 `run` targets the main checkout, which Git cannot lock. `unlock` refuses while
 the recorded owner is still alive and names that PID — stop that process instead
-of looking for an override flag, because there is none. A simgit lock file
+of looking for an override flag, because there is none. A room lock file
 written before locks recorded a PID counts as unknown-owner and can be cleared.
 `unlock` removes only the lock it read and judged: if that lock was cleared
 meanwhile it reports success, and if a new one has taken its place, such as a
@@ -390,19 +394,23 @@ it creates the lock exclusively and then writes it instead, and there a
 concurrent `unlock` or `run` can see it empty for an instant and refuse it as
 Git's.
 
-`unlock` clears only locks whose content starts with `simgit:`. A lock set with
+`unlock` clears only the locks room writes (`room: workspace in use (pid N)`
+and `room: allocating (pid N)`), and any starting `simgit:` from before the
+rename. simgit 0.5 reads room's locks as Git's: its `unlock`
+refuses them but suggests `git worktree unlock`, which would free a lock still
+in use. Use room's `unlock` instead. A lock set with
 `git worktree lock`, perhaps to protect a worktree on removable media, is
 refused: the error names Git's reason, when it has one, and
 `git worktree unlock <path>`, and the lock stays. `run` on such a worktree is
 refused with the same reason rather than as a running command. `gc` and
 `remove` refuse any locked worktree, as before, and `remove` also refuses one
-whose lock simgit cannot find to rule out.
+whose lock room cannot find to rule out.
 
 An allocation also locks its own registration through Git, with the reason
-`simgit: allocating (pid N)`, from `git worktree add` until the worktree is
+`room: allocating (pid N)`, from `git worktree add` until the worktree is
 populated and its mode and `--ephemeral` markers are written. CoW population
 moves the worktree's `.git` aside while it clones, and the lock keeps Git's
-`worktree prune`, `simgit prune` and `gc` from dropping the registration, or
+`worktree prune`, `room prune` and `gc` from dropping the registration, or
 reaping the worktree, before it is whole. A `run` that creates its workspace
 does not release this lock: it renames its own `run` lock over it, so the
 workspace is never unlocked before the command starts, and `gc` cannot reap a
@@ -412,7 +420,7 @@ lock, and `unlock` clears it like a `run` lock: once the recorded PID is gone,
 never while it runs. One killed before it was populated leaves a registration
 with no `index`, whose worktree shows every tracked file as deleted. `run` and
 `hook` refuse to reuse it, and `remove --commit` refuses to commit it; each
-names `simgit remove <path> --discard-dirty`, and the refusal of its lock names
+names `room remove <path> --discard-dirty`, and the refusal of its lock names
 that step after the unlock. One stat of the `index` tells; a sparse allocation
 writes its index first, so one killed later is not caught.
 
@@ -425,7 +433,7 @@ uses a baseline it also holds the baseline cache lock shared, which keeps
 `prune` from removing that baseline (see [Baselines and `prune`](#baselines-and-prune)).
 An allocation that finds no baseline for its commit claims building it, so
 allocations of one new commit build it once: the others wait for that build
-and reuse it, and each says `waiting for another simgit to build the baseline
+and reuse it, and each says `waiting for another room to build the baseline
 for <commit>` on stderr first. The wait has no time limit. It takes the build claim before the cache lock, never while
 holding it, and `prune` never takes it.
 The branch claims (`.git/simgit/claims/branches/`), the path claims
@@ -450,7 +458,7 @@ Dropping the registration of a worktree whose directory is gone takes it
 exclusively for that one Git command, and so does the last step of an overlay
 teardown, once the overlay's files are deleted.
 
-Commands launched outside `simgit run` are not tracked. Idle age comes from the
+Commands launched outside `room run` are not tracked. Idle age comes from the
 modification time of the worktree's index, which Git updates when it stages,
 commits or checks out, and from the worktree directory's when there is no
 index. Work outside `run` that never touches Git, such as editing files, is not
@@ -479,7 +487,7 @@ when those variables ask for one. Without `--json`, and for `hook`, stderr is
 message's own further lines. A `hook` usage error is one line too, as with
 `--json`.
 
-Every worktree path simgit prints or returns is symlink-resolved and lexically
+Every worktree path room prints or returns is symlink-resolved and lexically
 normalized, so one worktree always has exactly one string form and orchestrators
 can compare those strings directly. That resolution applies whenever a target
 resolves to a real worktree, so `remove`'s `removed` is the resolved absolute
@@ -508,7 +516,7 @@ error. `cow_supported` is `true`/`false` when a probe could be written in the
 current directory and `null` when one could not, so an unprobed directory is
 never reported as unsupported.
 
-A `SIMGIT_POPULATE` this machine cannot honour (a missing `fuse-overlayfs`,
+A `ROOM_POPULATE` this machine cannot honour (a missing `fuse-overlayfs`,
 reflink cloning unsupported, an unknown value) does not fail `doctor`:
 `populate_mode` is `null` and `populate_error` holds the reason, which the
 human report prints as `populate mode: unavailable (<reason>)`. Otherwise
@@ -520,7 +528,7 @@ for the main worktree), so you can confirm a workspace really is CoW-backed
 rather than a silent full-copy fallback. The human `list` prints `locked` as a
 word and appends the mode as a fourth tab-separated field.
 
-In `--json`, `locked` is Git's lock reason, such as `simgit: workspace in use (pid 123)` for
+In `--json`, `locked` is Git's lock reason, such as `room: workspace in use (pid 123)` for
 a `run`, or the boolean `true` when a lock set with `git worktree lock` has no
 reason.
 
@@ -536,7 +544,7 @@ unmerged branches.
 Every worktree GC considered but did not reap appears in `skipped` with a
 reason: `persistent`, `dirty`, `locked`, `unreached-commits` (below),
 `recently-active` for one that is simply younger than `--older-than`,
-`status-failed` for one whose state simgit could not read (below), or
+`status-failed` for one whose state room could not read (below), or
 `remove-failed` for one it selected but could not remove, such as one locked
 or changed meanwhile; its branch is kept. An empty `reaped` list is therefore
 always explained.
@@ -547,7 +555,7 @@ would leave those commits dangling. No flag overrides this; give the commits a
 branch with `git -C <path> branch <name>` and `gc` can then reap the worktree.
 A worktree on a branch is unaffected, since its commits stay on the branch.
 If Git cannot answer whether the commits are reached, the worktree is skipped
-as `status-failed`, as is one whose lock simgit cannot find to rule out and one
+as `status-failed`, as is one whose lock room cannot find to rule out and one
 whose uncommitted changes Git cannot list, such as an overlay worktree whose
 mount is gone; `remove` refuses that one too, until `repair` mounts it again.
 
@@ -584,7 +592,7 @@ one line. A locked entry and a remountable overlay are kept without being
 named. Every entry is
 judged and dropped in one pass under the registry lock, so concurrent prunes
 never act on each other's half-finished view. It also deletes the temporary
-files a killed simgit leaves, once the process they name is gone: a lock's
+files a killed room leaves, once the process they name is gone: a lock's
 `<lock>.<pid>.<uuid>.pending` copy beside Git's `locked` or
 `.git/simgit-run.lock`, and a copy-on-write probe, recorded in
 `.git/simgit/clone-probes/<pid>.<uuid>.source` with the
@@ -592,7 +600,7 @@ files a killed simgit leaves, once the process they name is gone: a lock's
 `refs/simgit/fetch/<pid>-<uuid>` a `hook` create killed during a `pr-<n>`
 fetch leaves. A running process's are kept. A probe an older simgit left names
 no process (`clone-probes/<uuid>.source` and `.simgit-clone-probe-<uuid>`), so
-`prune` keeps it; delete both by hand while no simgit is running. The same
+`prune` keeps it; delete both by hand while no room is running. The same
 holds for an older fetch ref, `refs/simgit/fetch/<uuid>`: delete it with
 `git update-ref -d`. And it reclaims the baseline cache, reporting what that cache still costs in both
 formats (`retained_bytes` in JSON).
@@ -635,35 +643,36 @@ multiplier.
 
 ## State format
 
-`.git/simgit/format` names the layout of simgit's state in a repository, as
-one number. Without the file the state is format 1, the layout of every
-release so far, and nothing writes the file yet. A future simgit that changes
-the layout incompatibly will write a higher number; every simgit after 0.5.0
+`.git/simgit/format` names the layout of room's state in a repository, as
+one number. The directory keeps simgit's name, so both share a repository's
+state. Without the file the state is format 1, the layout of every
+release so far, and nothing writes the file yet. A future room that changes
+the layout incompatibly will write a higher number; every release after 0.5.0
 then refuses the repository before touching it, `hook` events included:
 
 ```text
-this repository's simgit state is format 2; this simgit (X.Y.Z) knows up to 1; upgrade simgit
+this repository's room state is format 2; room X.Y.Z knows formats up to 1; upgrade room
 ```
 
 `doctor` still runs. State a release only adds, which older versions ignore,
 keeps the number. simgit 0.5.0 and older do not read the file and cannot
-refuse, so upgrade every simgit that shares a repository together.
+refuse, so upgrade every copy that shares a repository together.
 
 ## `update`
 
-`simgit update --check` reports the running version, the latest release and
+`room update --check` reports the running version, the latest release and
 the command that updates this install. It changes nothing. "Latest" is what
 that command can install now, read from where it installs from: GitHub's
-latest release for `simgit update`, the `abendrothj/homebrew-tap` formula for
+latest release for `room update`, the `abendrothj/homebrew-tap` formula for
 `brew upgrade`, and crates.io's index (newest version not yanked) for
 `cargo install`. So a Homebrew or cargo install never hears of a release its
 command cannot install yet.
 
-`simgit update` installs the latest release in place, but only where simgit
+`room update` installs the latest release in place, but only where room
 installed itself: a release binary placed by `install.sh` or by hand. It
 refuses the rest without downloading anything, and names their command:
-`brew upgrade simgit` under a Homebrew `Cellar`, and
-`cargo install simgit-cli --locked` under `$CARGO_HOME/bin` (cargo-binstall
+`brew upgrade room` under a Homebrew `Cellar`, and
+`cargo install roomtree --locked` under `$CARGO_HOME/bin` (cargo-binstall
 included) or for a binary built from source. The install method comes from
 the running binary's resolved path, so a symlink to it is followed and the
 file it names is replaced.
@@ -671,13 +680,13 @@ file it names is replaced.
 A newer release is trusted only once every check passes:
 
 1. `SHA256SUMS` verifies against `SHA256SUMS.minisig` with the release key
-   (`sg/minisign.pub`, built into the binary).
-2. The platform's `sg-<target>.tar.gz` matches its `SHA256SUMS` record.
-3. The archive's `simgit` and `sg` are identical, and report
-   `simgit <latest>` when run with `--version`.
+   (`room/minisign.pub`, built into the binary).
+2. The platform's `room-<target>.tar.gz` matches its `SHA256SUMS` record.
+3. The archive's `room` and `simgit` are identical, and report
+   `room <latest>` when run with `--version`.
 
-Then the running binary, and an `sg` or `simgit` beside it that is the same
-binary, are replaced by an atomic rename; an `sg` from another program is
+Then the running binary, and a `room` or `simgit` beside it that is the same
+binary, are replaced by an atomic rename; a `simgit` from another program is
 left alone, and running processes keep the old binary. Any failed check
 replaces nothing. `update` never moves to an older release, nor to a
 pre-release. It needs `curl` and `tar`, and refuses with a message naming
@@ -687,20 +696,20 @@ seconds or a download that stalls.
 
 ### Update notice
 
-After a command succeeds, simgit prints one line on stderr when a newer
+After a command succeeds, room prints one line on stderr when a newer
 release is out, naming the command that updates this install. It does so
 only when stderr is a terminal, never under `--json`, `run`, `hook` or
-`update`, and never when `CI` or `SIMGIT_NO_UPDATE_CHECK` is set.
+`update`, and never when `CI` or `ROOM_NO_UPDATE_CHECK` is set.
 
 The answer from this install's source (above) is cached in
-`$XDG_CACHE_HOME/simgit/` (default `~/.cache/simgit/`), in `latest`,
+`$XDG_CACHE_HOME/room/` (default `~/.cache/room/`), in `latest`,
 `latest-homebrew` or `latest-crates`. When the cache is missing or a day
-old, simgit starts `curl` without waiting for it, so the check never delays a
+old, room starts `curl` without waiting for it, so the check never delays a
 command. That is one request a day at most, to github.com,
 raw.githubusercontent.com or index.crates.io; set
-`SIMGIT_NO_UPDATE_CHECK=1` to make none.
+`ROOM_NO_UPDATE_CHECK=1` to make none.
 
-In Claude Code, where the plugin runs simgit only through hooks, the
+In Claude Code, where the plugin runs room only through hooks, the
 `SessionStart` hook shows the same notice as a session message, under the
 same switches. No other hook shows it.
 
@@ -714,19 +723,18 @@ minisign -V -P RWTT6Elk+LYVr8TQtSOys9pS3bchCSi2iMkZCe+CkHLywqsls/rQxiNB -m SHA25
 ```
 
 `install.sh` runs the same check when `minisign` is installed, and otherwise
-says it verified the checksum only. Set `SIMGIT_REQUIRE_SIGNATURE=1` to make
+says it verified the checksum only. Set `ROOM_REQUIRE_SIGNATURE=1` to make
 it refuse to install without the signature check.
 
 ## Repository layout
 
 ```text
-simgit/
-├── sg/                 the library and the CLI (`simgit`; `sg` is the short alias)
+room/
+├── room/               the library and the CLI (`room`, and the `simgit` alias)
 │   ├── src/worktree/               the library: one module per operation, repo
 │   │                               discovery, CoW, overlay
 │   └── src/cli/                    the command line over it
 ├── tests/              CoW scaling benchmarks + overlay integration test
-├── skills/             first-party `simgit-worktrees` agent skill
 ├── packaging/          Homebrew formula (prebuilt-binary install)
 ├── install.sh          checksummed installer for pinned release binaries
 └── docs/               reference, agent integration, benchmark methodology

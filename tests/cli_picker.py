@@ -2,7 +2,7 @@
 """Exercise workspace selection through a real PTY using only the Python stdlib.
 
 Run after cargo build: python3 tests/cli_picker.py
-Set SG to test a different binary. Supports the project's macOS/Linux targets.
+Set ROOM to test a different binary. Supports the project's macOS/Linux targets.
 """
 
 import errno
@@ -16,14 +16,14 @@ import subprocess
 import tempfile
 import time
 
-SG = str(Path(os.environ.get("SG", "target/debug/sg")).resolve())
+ROOM = str(Path(os.environ.get("ROOM", "target/debug/room")).resolve())
 
 
 def checked(cwd, *args):
     # Picker fixtures must not create mounts that TemporaryDirectory cannot remove.
     return subprocess.run(
         args, cwd=cwd, check=True, capture_output=True, text=True,
-        env={**os.environ, "SIMGIT_POPULATE": "checkout"},
+        env={**os.environ, "ROOM_POPULATE": "checkout"},
     )
 
 
@@ -31,7 +31,7 @@ def interact(repo, args, answers):
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(repo)
-        os.execve(SG, [SG, *args], {**os.environ, "SIMGIT_POPULATE": "checkout"})
+        os.execve(ROOM, [ROOM, *args], {**os.environ, "ROOM_POPULATE": "checkout"})
     output = bytearray()
     sent = 0
     reaped = False
@@ -91,7 +91,7 @@ def listing(repo):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="simgit-picker-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="room-picker-") as temporary:
         root = Path(temporary).resolve()
         repo = root / "repo"
         repo.mkdir()
@@ -100,7 +100,7 @@ def main():
         checked(repo, "git", "config", "user.name", "Test User")
         checked(repo, "git", "commit", "-qm", "initial", "--allow-empty")
         for name in ("alpha", "beta"):
-            checked(repo, SG, "run", name, "--path", str(root / name), "--", "true")
+            checked(repo, ROOM, "run", name, "--path", str(root / name), "--", "true")
         checked(repo, "git", "worktree", "add", "--detach", str(root / "detached"), "HEAD")
         # Git lists main first, then linked worktrees in path order.
         args = ["run", "--", "sh", "-c",
@@ -146,7 +146,7 @@ def main():
         assert status != 0 and "cancelled" in output, output
         assert "no branch or tag reaches" in output, output
         assert f"git -C {repo} branch <name> {lost_sha}" in output, output
-        assert "then run again" in output and "simgit remove" not in output, output
+        assert "then run again" in output and "room remove" not in output, output
         assert "Choose another workspace." in output, output
         assert str(lost) in checked(repo, "git", "worktree", "list").stdout
         assert not lost.exists()
@@ -175,7 +175,7 @@ def main():
         assert not (repo / "marked").exists()
         assert not (repo / ".git/simgit-ephemeral").exists()
 
-        # An allocation by a live simgit process holds its target out of the way
+        # An allocation by a live room process holds its target out of the way
         # while it populates it: that is no deleted workspace. The same lock
         # left by a process that is gone is.
         gone = subprocess.Popen(["true"])
@@ -184,12 +184,12 @@ def main():
             held = root / name
             checked(repo, "git", "worktree", "add", "-b", name, str(held), "HEAD")
             checked(repo, "git", "worktree", "lock", "--reason",
-                    f"simgit: allocating (pid {pid})", str(held))
+                    f"room: allocating (pid {pid})", str(held))
             subprocess.run(["rm", "-rf", str(held)], check=True)
             line = [l for l in listing(repo).splitlines() if str(held) in l]
             assert len(line) == 1 and line[0].rstrip().endswith("[missing]") == marked, line
 
-        result = subprocess.run([SG, "run", "--", "true"], cwd=repo, capture_output=True, text=True)
+        result = subprocess.run([ROOM, "run", "--", "true"], cwd=repo, capture_output=True, text=True)
         assert result.returncode != 0 and "requires a terminal" in result.stderr, result
     print("OK: picker selection, retry, detached worktrees, missing workspaces, the main checkout, cancellation, terminal/argument passthrough, and noninteractive rejection")
 
