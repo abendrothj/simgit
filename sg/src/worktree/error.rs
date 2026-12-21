@@ -99,6 +99,8 @@ pub(crate) enum Step {
     Reuse,
     /// Clearing a lock simgit left behind.
     Unlock,
+    /// Taking the in-use lock, as `run` does.
+    Lock,
 }
 
 /// Who holds a worktree's lock.

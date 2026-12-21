@@ -88,7 +88,7 @@ pub use worktree::{
     doctor, AddOptions, Added, BaselineCache, BranchDeletion, BranchOrigin, Checkout, Claim,
     Doctor, Error, Kept, Lock, LockHolder, Mode, NewBranch, Outcome, Refusal, RemoveOptions,
     Removed, Repo, RepositoryReport, Result, StaleRegistration, Target, Unlocked, Warning,
-    Worktree,
+    Worktree, WorktreeLock,
 };
 
 #[cfg(feature = "cli")]

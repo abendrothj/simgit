@@ -160,6 +160,45 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
             };
             format!("{refusal}; remove it with {discard}")
         }
+        // `run` taking its in-use lock.
+        Refusal::Locked {
+            path,
+            holder: LockHolder::Git { reason },
+            ..
+        } if *step == Some(Step::Lock) => format!(
+            "workspace is locked by Git{}: {}\nrelease it with: git worktree unlock {}",
+            reason
+                .as_deref()
+                .map(|reason| format!(" (reason: {reason})"))
+                .unwrap_or_default(),
+            path.display(),
+            shell_quote(path)
+        ),
+        Refusal::Locked {
+            path,
+            holder:
+                LockHolder::Simgit {
+                    pid: Some(pid),
+                    alive: false,
+                },
+            ..
+        } if *step == Some(Step::Lock) => format!(
+            "workspace is locked by a simgit process that is no longer running (pid {pid}): {}\n\
+             release the lock with: simgit unlock {}",
+            path.display(),
+            shell_quote(path)
+        ),
+        Refusal::Locked {
+            path,
+            holder: LockHolder::Simgit { pid, .. },
+            ..
+        } if *step == Some(Step::Lock) => format!(
+            "workspace is already in use by a running command{}: {}\n\
+             if nothing is running there, release it with: simgit unlock {}",
+            pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
+            path.display(),
+            shell_quote(path)
+        ),
         // `unlock` clears only a lock a dead simgit process left.
         Refusal::Locked {
             path,
@@ -426,6 +465,54 @@ mod tests {
                     holds it, remove it with: rm /repo main/.git/worktrees/a/locked";
         assert_eq!(cli, fact);
         assert_eq!(hook, fact);
+    }
+
+    #[test]
+    fn lock_refusals_keep_run_s_wording() {
+        let locked = |holder| Refusal::Locked {
+            path: PathBuf::from("/wt/a b"),
+            holder,
+            unfinished: true,
+        };
+        let worded = |holder| {
+            let (cli, hook) = at(locked(holder), Some(Step::Lock));
+            assert_eq!(cli, hook);
+            cli
+        };
+        let git = LockHolder::Git {
+            reason: Some("reviewing".into()),
+        };
+        assert_eq!(
+            worded(git),
+            "workspace is locked by Git (reason: reviewing): /wt/a b\n\
+             release it with: git worktree unlock '/wt/a b'"
+        );
+        assert!(
+            worded(LockHolder::Git { reason: None }).starts_with("workspace is locked by Git: ")
+        );
+        let dead = LockHolder::Simgit {
+            pid: Some(42),
+            alive: false,
+        };
+        assert_eq!(
+            worded(dead),
+            "workspace is locked by a simgit process that is no longer running (pid 42): /wt/a b\n\
+             release the lock with: simgit unlock '/wt/a b'"
+        );
+        let live = LockHolder::Simgit {
+            pid: Some(42),
+            alive: true,
+        };
+        assert_eq!(
+            worded(live),
+            "workspace is already in use by a running command (pid 42): /wt/a b\n\
+             if nothing is running there, release it with: simgit unlock '/wt/a b'"
+        );
+        let unknown = LockHolder::Simgit {
+            pid: None,
+            alive: true,
+        };
+        assert!(worded(unknown).starts_with("workspace is already in use by a running command: "));
     }
 
     #[test]

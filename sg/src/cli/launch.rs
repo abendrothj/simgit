@@ -5,7 +5,9 @@ use crate::worktree::add::{
     check_creation_args, create_worktree, refuse_occupied, refuse_sparse_overlay,
     select_populate_mode, CreatedWorktree,
 };
-use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
+use crate::worktree::locks::{
+    ensure_unlocked, lock_worktree, refuse_unfinished, BranchClaim, WorktreeLock,
+};
 use crate::worktree::registry::{
     list_in, list_worktrees, mark_ephemeral, registration_gone, short_branch, worktree_admin_dir,
     WorktreeEntry,
@@ -308,10 +310,7 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
     let (target, lock) = match resolved {
         Resolved::Existing(path) => {
             refuse_persistence_on_main(&repo, marking, &path)?;
-            let lock = WorktreeLock::acquire(&repo, &path)?;
-            if let Some(held) = lock.path() {
-                refuse_unfinished(&repo, held, &path)?;
-            }
+            let lock = lock_worktree(&repo, &path)?;
             (path, lock)
         }
         Resolved::Created(created) => {
