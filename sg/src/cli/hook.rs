@@ -220,8 +220,9 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     };
     let template = WorktreeAdd {
         branch: Some(branch),
-        // The library would place it from the process's directory.
-        path: Some(home.clone()),
+        // Only for a new worktree, which the library would place from the
+        // process's directory; a registered one stays where it is.
+        path: registered.is_none().then(|| home.clone()),
         sparse: Vec::new(),
         base,
         require_cow: false,

@@ -418,6 +418,29 @@ fn create_attaches_an_existing_branch_without_moving_it() {
     assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/s2"]).trim(), old);
 }
 
+/// A worktree on the name's branch away from the hook's own path is still the
+/// name's, and one deleted by hand comes back where it was.
+#[test]
+fn create_reuses_its_branch_registered_elsewhere() {
+    let fixture = HookFixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+    let elsewhere_arg = elsewhere.to_str().expect("utf-8 path");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-q", "-b", "simgit/s9", elsewhere_arg],
+    );
+    let elsewhere = elsewhere.canonicalize().expect("canonical");
+    let output = fixture.hook(&[], create_payload("s9", &fixture.repo));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout_path(&output), elsewhere);
+
+    fs::remove_dir_all(&elsewhere).expect("delete by hand");
+    let output = fixture.hook(&[], create_payload("s9", &fixture.repo));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout_path(&output), elsewhere);
+    assert!(elsewhere.join("README.md").is_file());
+}
+
 #[test]
 fn create_never_returns_the_main_checkout() {
     let fixture = HookFixture::new();
