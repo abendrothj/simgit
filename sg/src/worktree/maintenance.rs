@@ -94,7 +94,9 @@ pub enum SkipReason {
 pub struct GcReport {
     pub reaped: Vec<PathBuf>,
     pub skipped: Vec<(PathBuf, SkipReason)>,
-    /// Branches of reaped worktrees kept because they are not merged.
+    /// Branches of reaped worktrees kept because they are not merged. Both
+    /// branch lists stay empty under `dry_run`, which does not work out which
+    /// branches deleting would take.
     pub retained_branches: Vec<String>,
     pub deleted_branches: Vec<String>,
 }
