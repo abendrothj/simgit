@@ -22,6 +22,7 @@ use std::time::Duration;
 
 /// What [`Repo::prune`] drops besides stale registrations.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct PruneOptions {
     /// Also delete every cached baseline, including recently used and
     /// still-reachable ones. Fails, to be retried, while an allocation is
@@ -32,6 +33,7 @@ pub struct PruneOptions {
 /// Which worktrees [`Repo::gc`] reaps. By default only ephemeral worktrees
 /// that are clean, unlocked and idle for `older_than`, keeping their branches.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct GcOptions {
     /// Also reap persistent worktrees.
     pub include_persistent: bool,
@@ -88,6 +90,7 @@ pub enum SkipReason {
 
 /// What [`Repo::gc`] did, or under `dry_run` would do.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct GcReport {
     pub reaped: Vec<PathBuf>,
     pub skipped: Vec<(PathBuf, SkipReason)>,
@@ -98,6 +101,7 @@ pub struct GcReport {
 
 /// What [`Repo::prune`] did.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct PruneReport {
     /// Registrations of worktrees deleted by hand, dropped. A corrupt one is
     /// named by its registration directory.
@@ -116,6 +120,7 @@ pub struct PruneReport {
 
 /// What [`Repo::repair`] found among overlay worktrees.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct RepairReport {
     /// Remounted.
     pub repaired: Vec<PathBuf>,

@@ -38,8 +38,9 @@ Linux and in CI; do not treat them as gates on macOS.
   built from the same code. Use `simgit` in docs and examples.
 - Each command's work lives in its own module under `sg/src/worktree/`:
   `add.rs`, `remove.rs`, `registry.rs` (`list` and target lookup),
-  `maintenance.rs` (`gc`, `prune`, `repair`), `locks.rs` (`unlock`),
-  `fetch.rs` (pull request fetches) and `doctor.rs`. `repo.rs` holds
+  `reuse.rs` (`reuse_or_add`, run's workspaces), `maintenance.rs` (`gc`,
+  `prune`, `repair`), `locks.rs` (`lock`, `unlock`), `fetch.rs` (pull request
+  fetches) and `doctor.rs`. `repo.rs` holds
   repository discovery and the `git` helpers, `mod.rs` the shared types, and
   `{cow,overlay,index}.rs` the backends.
 - `run`'s launcher and picker live in `sg/src/cli/launch.rs`, and `simgit

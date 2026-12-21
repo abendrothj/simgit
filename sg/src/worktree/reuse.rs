@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 /// `sparse` and `require_cow` apply only when it makes one; reusing one
 /// refuses them.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ReuseOptions {
     /// Where the worktree is, as an absolute path: a reused worktree must be
     /// there already. `None` creates one under the default root.
@@ -40,10 +41,12 @@ pub struct ReuseOptions {
 
 /// The worktree [`Repo::reuse_or_add`] hands out, locked as in use.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Workspace {
     pub path: PathBuf,
     /// What creating it made; `None` when an existing worktree was reused. A
-    /// worktree deleted by hand and created again counts as created.
+    /// worktree deleted by hand and created again counts as created, on a
+    /// branch it attached: `Added::origin` tells a new branch from that.
     pub created: Option<Added>,
     /// Held until it is dropped: see [`Repo::lock`].
     pub lock: WorktreeLock,
@@ -114,6 +117,7 @@ pub(crate) fn hold(
     let created = created.map(|created| Added {
         path: created.target,
         branch: created.branch,
+        branch_created: created.branch_created,
         base: created.base,
         mode: created.mode,
         ephemeral: ephemeral.unwrap_or(created.ephemeral),
@@ -314,7 +318,7 @@ mod tests {
     use crate::worktree::repo::git_output_at;
     use crate::worktree::test_support::git;
     use crate::worktree::test_support::{Fixture, SpawnLoad};
-    use crate::worktree::Repo;
+    use crate::worktree::{BranchOrigin, Repo};
     use anyhow::{Context, Result};
     use std::fs;
     use std::path::PathBuf;
@@ -367,6 +371,7 @@ mod tests {
         assert_eq!(first.path, path.canonicalize()?);
         let created = first.created.as_ref().context("a new worktree")?;
         assert_eq!(created.branch.as_deref(), Some("feat"));
+        assert_eq!(created.origin(), BranchOrigin::Created("feat".into()));
         assert_eq!(current_branch(&first.path)?, "feat");
         assert_eq!(lock_state(repo.context(), &first.path), Some(true));
         assert!(repo.reuse_or_add("feat", &ReuseOptions::default()).is_err());
@@ -380,7 +385,8 @@ mod tests {
 
         git(&fixture.repo, ["branch", "topic"])?;
         let attached = repo.reuse_or_add("topic", &options_at(fixture.root.join("topic")))?;
-        assert!(attached.created.is_some());
+        let created = attached.created.as_ref().context("a new worktree")?;
+        assert_eq!(created.origin(), BranchOrigin::Existing);
         assert_eq!(current_branch(&attached.path)?, "topic");
         Ok(())
     }
@@ -398,6 +404,8 @@ mod tests {
         fs::remove_dir_all(&path)?;
 
         let again = repo.reuse_or_add("feat", &ReuseOptions::default())?;
+        let created = again.created.as_ref().context("created again")?;
+        assert_eq!(created.origin(), BranchOrigin::Existing);
         assert!(again.created.is_some());
         assert_eq!(again.path, path);
         assert_eq!(git_output_at(&path, ["rev-parse", "HEAD"])?.stdout, head);
