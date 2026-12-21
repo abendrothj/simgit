@@ -118,7 +118,10 @@ when a newer release is out. Releases are signed: `room update` and
 `install.sh` check the signature, and you can too
 ([details](docs/reference.md#release-signatures)). Coming from simgit 0.5:
 its `update` and `cargo install simgit-cli` cannot find room's releases, so
-install room once as above.
+install room once as above. Both install a `simgit` command, so remove the old
+package first: `cargo uninstall simgit-cli` before `cargo install roomtree`,
+or `brew uninstall simgit` before `brew install`. `install.sh` replaces an
+earlier simgit in place.
 
 Pinned-tag installs with the checksum-verified `install.sh`, approval gating,
 and version pinning are operator and agent policy:
