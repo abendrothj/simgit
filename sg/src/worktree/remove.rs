@@ -571,6 +571,7 @@ pub enum BranchOrigin {
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Outcome {
+    #[non_exhaustive]
     Removed {
         branch_deleted: bool,
     },
@@ -587,14 +588,17 @@ pub enum Kept {
     Uncommitted,
     /// The created branch holds commits no other ref reaches. A worktree
     /// deleted by hand still has its registration dropped: that loses nothing.
+    #[non_exhaustive]
     UnreachedCommits { branch: String },
     /// As `Refusal::Locked`: `unfinished` when an allocation was killed
     /// before it populated the worktree.
+    #[non_exhaustive]
     Locked {
         holder: LockHolder,
         unfinished: bool,
     },
     /// It is not on the created branch, or changed branch during the call.
+    #[non_exhaustive]
     Switched { to: Option<String> },
     /// An overlay worktree whose directory is not mounted; `repair` mounts it.
     Unmounted,

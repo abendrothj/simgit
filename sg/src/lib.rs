@@ -70,7 +70,11 @@
 //! - Exactly two options destroy work Git cannot give back:
 //!   [`RemoveOptions::discard_dirty`] and [`BranchDeletion::Unmerged`].
 //! - Public types are `#[non_exhaustive]`: new fields and variants are not
-//!   breaking changes.
+//!   breaking changes. So are the struct variants of the result and error
+//!   types (`Refusal`, `LockHolder`, `Outcome`, `Kept`, `Warning`): match
+//!   their fields with `..`. Tuple variants, and the variants of the option
+//!   types you build (`Checkout`, `NewBranch`, `Target`, `BranchOrigin`), keep
+//!   the fields they have.
 
 #[cfg(feature = "cli")]
 pub mod cli;

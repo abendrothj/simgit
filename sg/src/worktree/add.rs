@@ -109,6 +109,7 @@ impl Added {
 #[non_exhaustive]
 pub enum Warning {
     /// The worktree lies inside the working tree of `repository`.
+    #[non_exhaustive]
     InsideRepository { path: PathBuf, repository: PathBuf },
 }
 

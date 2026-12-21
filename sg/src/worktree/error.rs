@@ -104,10 +104,12 @@ pub(crate) enum Step {
 #[non_exhaustive]
 pub enum LockHolder {
     /// Git's own lock (`git worktree lock`), with the reason it was given.
+    #[non_exhaustive]
     Git { reason: Option<String> },
     /// A simgit process: `pid` is `None` for a lock written before simgit
     /// recorded one, and `alive` whether that process still runs; `false`
     /// without a pid, since there is nothing to check and `unlock` clears it.
+    #[non_exhaustive]
     Simgit { pid: Option<i32>, alive: bool },
 }
 
@@ -125,26 +127,32 @@ pub enum Claim {
 #[non_exhaustive]
 pub enum Refusal {
     /// The worktree has uncommitted changes; `branch` is the one it is on.
+    #[non_exhaustive]
     Dirty {
         path: PathBuf,
         branch: Option<String>,
     },
     /// The worktree was never populated, as after an allocation killed part-way.
+    #[non_exhaustive]
     Unfinished { path: PathBuf },
     /// The worktree is locked; `unfinished` when it was also never populated.
+    #[non_exhaustive]
     Locked {
         path: PathBuf,
         holder: LockHolder,
         unfinished: bool,
     },
     /// The worktree's lock is there but cannot be read.
+    #[non_exhaustive]
     LockUnreadable { lock: PathBuf, error: String },
     /// The registration of an overlay worktree holds submodule repositories or
     /// refs of its own.
+    #[non_exhaustive]
     RegistrationHoldsWork { path: PathBuf },
     /// The worktree was deleted by hand, but its registration (`admin`) still
     /// holds work: staged changes, an operation in progress, submodule
     /// repositories or refs.
+    #[non_exhaustive]
     DeletedRegistrationHoldsWork {
         path: PathBuf,
         admin: PathBuf,
@@ -153,6 +161,7 @@ pub enum Refusal {
     /// The worktree is detached at `head`, which no branch or tag reaches;
     /// `gitfile` when the worktree's own `.git` file is still there. Without
     /// it, the commit is kept from `main_checkout`.
+    #[non_exhaustive]
     UnreachedCommits {
         path: PathBuf,
         head: Option<String>,
@@ -161,29 +170,41 @@ pub enum Refusal {
     },
     /// Committing the detached worktree's changes would make a commit no
     /// branch reaches.
+    #[non_exhaustive]
     DetachedCommit { path: PathBuf },
     /// The sparse checkout of a worktree deleted by hand cannot be read back:
     /// not cone mode, or (`quoted`) a directory name Git quotes.
+    #[non_exhaustive]
     SparseUnreadable { path: PathBuf, quoted: bool },
     /// The destination holds something; an empty directory does not count.
+    #[non_exhaustive]
     Occupied { path: PathBuf },
     /// A new branch was asked for, and it already exists.
+    #[non_exhaustive]
     BranchExists { branch: String },
     /// An existing branch was asked for, and there is none.
+    #[non_exhaustive]
     BranchMissing { branch: String },
     /// The branch is already checked out, `at` that worktree.
+    #[non_exhaustive]
     BranchCheckedOut { branch: String, at: PathBuf },
     /// The main checkout is not a worktree simgit removes.
+    #[non_exhaustive]
     MainCheckout { path: PathBuf },
     /// The worktree is detached, so it has no branch to delete.
+    #[non_exhaustive]
     Detached { path: PathBuf },
     /// The directory is not a worktree of this repository, and is not empty.
+    #[non_exhaustive]
     NotAWorktree { path: PathBuf },
     /// Deleting the branch would drop commits no other branch has.
+    #[non_exhaustive]
     Unmerged { branch: String },
     /// The branch is `main` or `master`, which simgit never deletes.
+    #[non_exhaustive]
     PrimaryBranch { branch: String },
     /// Another allocation is creating a worktree with this path or branch.
+    #[non_exhaustive]
     ClaimHeld { what: Claim },
     /// Copy-on-write was required, and no method for it is available.
     CowUnavailable,
