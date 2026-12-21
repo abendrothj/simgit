@@ -51,8 +51,11 @@ impl Repo {
             .map_err(Error::new)
     }
 
-    pub(crate) fn context(&self) -> &RepoContext {
-        &self.context
+    /// The repository, once its simgit state is in a format this simgit
+    /// knows: every operation starts here, so each one checks it.
+    pub(crate) fn context(&self) -> anyhow::Result<&RepoContext> {
+        repo::check_format(&self.context)?;
+        Ok(&self.context)
     }
 }
 

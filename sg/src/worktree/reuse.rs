@@ -65,7 +65,7 @@ impl Repo {
         options: &ReuseOptions,
     ) -> crate::worktree::Result<Workspace> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             if let Some(path) = options.path.as_deref().filter(|path| !path.is_absolute()) {
                 bail!("the worktree path must be absolute: {}", path.display());
             }
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(created.branch.as_deref(), Some("feat"));
         assert_eq!(created.origin(), BranchOrigin::Created("feat".into()));
         assert_eq!(current_branch(&first.path)?, "feat");
-        assert_eq!(lock_state(repo.context(), &first.path), Some(true));
+        assert_eq!(lock_state(repo.context()?, &first.path), Some(true));
         assert!(repo.reuse_or_add("feat", &ReuseOptions::default()).is_err());
         drop(first);
 
@@ -403,7 +403,7 @@ mod tests {
         assert!(reused.created.is_none());
         assert_eq!(reused.path, path.canonicalize()?);
         drop(reused);
-        assert_eq!(lock_state(repo.context(), &path), Some(false));
+        assert_eq!(lock_state(repo.context()?, &path), Some(false));
 
         git(&fixture.repo, ["branch", "topic"])?;
         let attached = reuse(&repo, "topic", &options_at(fixture.root.join("topic")))?;

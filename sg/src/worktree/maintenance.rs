@@ -137,7 +137,9 @@ impl Repo {
     /// the report with the reason: a failed removal skips that worktree, and
     /// a branch it cannot delete is retained.
     pub fn gc(&self, options: &GcOptions) -> crate::worktree::Result<GcReport> {
-        run_gc(self.context(), options).map_err(Error::new)
+        self.context()
+            .and_then(|repo| run_gc(repo, options))
+            .map_err(Error::new)
     }
 
     /// Drop the registrations of worktrees deleted by hand, when that loses
@@ -146,7 +148,7 @@ impl Repo {
     /// allocation is using is never deleted, and is not waited for.
     pub fn prune(&self, options: &PruneOptions) -> crate::worktree::Result<PruneReport> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             let registrations = prune_git_worktrees(repo)?;
             remove_dead_pending(repo);
             cow::remove_dead_probes(&repo.common_git_dir);
@@ -167,7 +169,7 @@ impl Repo {
     /// Remount overlay worktrees whose mount is gone, as after a reboot. One
     /// that cannot be remounted is in the report, not an error.
     pub fn repair(&self) -> crate::worktree::Result<RepairReport> {
-        let repo = self.context();
+        let repo = self.context().map_err(Error::new)?;
         let mut report = RepairReport::default();
         for (worktree, _) in overlay::registrations(repo) {
             match overlay::repair(repo, &worktree) {

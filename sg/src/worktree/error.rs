@@ -228,6 +228,10 @@ pub enum Refusal {
     ClaimHeld { what: Claim },
     /// Copy-on-write was required, and no method for it is available.
     CowUnavailable,
+    /// A newer simgit wrote this repository's simgit state in format `found`;
+    /// this one knows formats up to `known`.
+    #[non_exhaustive]
+    UnknownFormat { found: u32, known: u32 },
 }
 
 impl std::error::Error for Refusal {}
@@ -365,6 +369,12 @@ impl fmt::Display for Refusal {
                 f,
                 "no CoW method available: reflink cloning is unsupported here and \
                  fuse-overlayfs is not installed"
+            ),
+            Refusal::UnknownFormat { found, known } => write!(
+                f,
+                "this repository's simgit state is format {found}; this simgit ({}) knows \
+                 up to {known}; upgrade simgit",
+                env!("CARGO_PKG_VERSION")
             ),
         }
     }

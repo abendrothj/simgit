@@ -2590,3 +2590,28 @@ fn session_start_hook_passes_its_message_through() {
         assert!(said.contains(expected), "{script:?} → {said:?}");
     }
 }
+
+/// A repository whose simgit state a newer simgit wrote in an unknown format:
+/// every event refuses to touch it, and the worktree and branch stay.
+#[test]
+fn every_event_refuses_a_newer_state_format() {
+    let fixture = HookFixture::new();
+    let path = create_worktree(&fixture, "agent-a1");
+    fs::create_dir_all(fixture.repo.join(".git/simgit")).expect("mkdir");
+    fs::write(fixture.repo.join(".git/simgit/format"), "2\n").expect("write format");
+    let refusal = "this repository's simgit state is format 2";
+
+    let create = fixture.hook(&[], create_payload("s2", &fixture.repo));
+    assert_ne!(create.status.code(), Some(0));
+    assert!(stderr(&create).contains(refusal), "{}", stderr(&create));
+    assert!(!branch_exists(&fixture.repo, "simgit/s2"));
+
+    let stop = fixture.hook(&[], stop_payload("a1", &fixture.repo));
+    assert!(stderr(&stop).contains(refusal), "{}", stderr(&stop));
+
+    let remove = fixture.hook(&[], remove_payload(&path));
+    assert_ne!(remove.status.code(), Some(0));
+    assert!(stderr(&remove).contains(refusal), "{}", stderr(&remove));
+    assert!(path.is_dir());
+    assert!(branch_exists(&fixture.repo, "simgit/agent-a1"));
+}

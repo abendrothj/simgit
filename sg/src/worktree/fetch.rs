@@ -21,7 +21,9 @@ impl Repo {
     /// GitLab's `merge-requests/<n>/head`. No ref is left behind, and no
     /// credential prompt is shown: one that would be needed fails the fetch.
     pub fn fetch_pull_request(&self, number: u64) -> crate::worktree::Result<String> {
-        fetch_change(self.context(), &number.to_string()).map_err(Error::new)
+        self.context()
+            .and_then(|repo| fetch_change(repo, &number.to_string()))
+            .map_err(Error::new)
     }
 }
 

@@ -253,7 +253,9 @@ pub struct Lock {
 impl Repo {
     /// Every worktree of the repository, the main checkout first.
     pub fn list(&self) -> crate::worktree::Result<Vec<Worktree>> {
-        list_in(self.context()).map_err(crate::worktree::Error::new)
+        self.context()
+            .and_then(list_in)
+            .map_err(crate::worktree::Error::new)
     }
 }
 

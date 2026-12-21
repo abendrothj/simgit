@@ -1,6 +1,6 @@
 //! Repository discovery, paths, and the `git` process helpers.
 
-use super::error::Problem;
+use super::error::{Problem, Refusal, Refused};
 use super::registry::worktree_admin_dir;
 use super::{RepoContext, Superproject};
 use anyhow::{bail, Context, Result};
@@ -428,6 +428,41 @@ pub(super) fn state_dir(common_git_dir: &Path) -> PathBuf {
     common_git_dir.join("simgit")
 }
 
+/// The layout of simgit's state this simgit reads and writes. A simgit that
+/// changes it incompatibly writes its number to `.git/simgit/format`; state it
+/// only adds, which older versions ignore, needs no new number.
+pub(super) const FORMAT: u32 = 1;
+
+/// The format `.git/simgit/format` names; without the file, format 1.
+pub(super) fn state_format(repo: &RepoContext) -> Result<u32> {
+    let path = state_dir(&repo.common_git_dir).join("format");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(1),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    };
+    match text.trim().parse() {
+        Ok(format) if format > 0 => Ok(format),
+        _ => bail!("{} names no simgit state format: {text:?}", path.display()),
+    }
+}
+
+/// Refuse state a newer simgit wrote in a format this one does not know.
+pub(crate) fn check_format(repo: &RepoContext) -> Result<()> {
+    let found = state_format(repo)?;
+    if found > FORMAT {
+        return Err(Refused::new(
+            repo,
+            Refusal::UnknownFormat {
+                found,
+                known: FORMAT,
+            },
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Run a Git command that reads every worktree registration without the
 /// registry lock, retrying when it died on one another allocation was half-way
 /// through writing: its `commondir` not yet written, or its HEAD still the
@@ -579,5 +614,105 @@ mod tests {
         assert_ne!(nested, safe_path_component("feat-auth"));
         assert!(!safe_path_component("../../escape").contains('/'));
         assert!(safe_path_component("..").starts_with("branch-"));
+    }
+
+    /// A repository whose state a newer simgit wrote in a format this one does
+    /// not know is refused by every operation, and reported by `doctor`.
+    #[test]
+    fn a_newer_state_format_is_refused_by_every_operation() -> Result<()> {
+        use crate::worktree::test_support::Fixture;
+        use crate::worktree::{
+            doctor, AddOptions, BranchOrigin, Checkout, GcOptions, NewBranch, PruneOptions,
+            Refusal, RemoveOptions, Repo, ReuseOptions, Target,
+        };
+
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let mut options = AddOptions::new(Checkout::New(NewBranch::Named("kept".into())));
+        options.path = Some(fixture.root.join("kept"));
+        let kept = repo.add(&options)?.path;
+        let format = fixture.repo.join(".git/simgit/format");
+        fs::create_dir_all(fixture.repo.join(".git/simgit"))?;
+        fs::write(&format, "1\n")?;
+        assert_eq!(repo.list()?.len(), 2, "format 1 is this one's");
+        assert_eq!(
+            doctor(&fixture.repo)?
+                .repository
+                .expect("repository")
+                .format,
+            Some(1)
+        );
+
+        fs::write(&format, "2\n")?;
+        options.path = Some(fixture.root.join("new"));
+        options.checkout = Checkout::New(NewBranch::Named("new".into()));
+        let target = Target::Path(kept.clone());
+        let outcomes = [
+            ("add", repo.add(&options).err()),
+            ("list", repo.list().err()),
+            (
+                "remove",
+                repo.remove(&target, &RemoveOptions::default()).err(),
+            ),
+            (
+                "remove_if_unchanged",
+                repo.remove_if_unchanged(&kept, BranchOrigin::Existing)
+                    .err(),
+            ),
+            ("lock", repo.lock(&kept).err()),
+            ("unlock", repo.unlock(&target).err()),
+            (
+                "reuse_or_add",
+                repo.reuse_or_add("kept", &ReuseOptions::default()).err(),
+            ),
+            ("fetch_pull_request", repo.fetch_pull_request(1).err()),
+            ("gc", repo.gc(&GcOptions::new(Duration::ZERO)).err()),
+            ("prune", repo.prune(&PruneOptions::default()).err()),
+            ("repair", repo.repair().err()),
+        ];
+        for (operation, error) in outcomes {
+            let error = error.unwrap_or_else(|| panic!("{operation} went ahead"));
+            assert!(
+                matches!(
+                    error.refusal(),
+                    Some(Refusal::UnknownFormat { found: 2, known: 1 })
+                ),
+                "{operation}: {error:?}"
+            );
+        }
+        assert!(kept.is_dir(), "nothing was removed");
+        let error = Repo::discover(&fixture.repo)
+            .and_then(|repo| repo.list())
+            .expect_err("a new Repo is refused too");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "this repository's simgit state is format 2; this simgit ({}) knows up to 1; \
+                 upgrade simgit",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert_eq!(
+            doctor(&fixture.repo)?
+                .repository
+                .expect("repository")
+                .format,
+            Some(2),
+            "doctor reports what it cannot use"
+        );
+
+        // A file that names no format is a failure to read it, not a refusal.
+        fs::write(&format, "two")?;
+        let error = repo.list().expect_err("unreadable format");
+        assert!(error.refusal().is_none(), "{error:?}");
+        assert!(format!("{error:#}").contains("two"), "{error:#}");
+        assert_eq!(
+            doctor(&fixture.repo)?
+                .repository
+                .expect("repository")
+                .format,
+            None
+        );
+        Ok(())
     }
 }

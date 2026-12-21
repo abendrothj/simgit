@@ -613,7 +613,7 @@ impl Repo {
     /// locked already, deleted by hand or never populated is refused.
     pub fn lock(&self, worktree: &Path) -> crate::worktree::Result<WorktreeLock> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             if !worktree.is_absolute() {
                 bail!("the worktree path must be absolute: {}", worktree.display());
             }
@@ -636,7 +636,7 @@ impl Repo {
     /// not locked, or no longer exists, is no error: `Unlocked` says so.
     pub fn unlock(&self, target: &Target) -> crate::worktree::Result<Unlocked> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             if let Target::Path(path) = target {
                 if !path.is_absolute() {
                     bail!("the worktree path must be absolute: {}", path.display());
@@ -653,7 +653,7 @@ impl Repo {
 /// branch, or (`None`) the worktree it runs in.
 #[cfg(feature = "cli")]
 pub(crate) fn unlock_reference(repo: &Repo, reference: Option<&str>) -> Result<Unlocked> {
-    let repo = repo.context();
+    let repo = repo.context()?;
     unlock_resolved(repo, lookup_worktree_target(repo, reference)?)
 }
 
@@ -740,7 +740,7 @@ mod tests {
         use crate::worktree::{Repo, Target};
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let base = resolve_commit(context, "HEAD")?;
         let target = fixture.root.join("held");
         add_git_worktree(
