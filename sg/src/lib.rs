@@ -42,9 +42,13 @@
 //!   its branch; a target already gone is a result, not an error.
 //! - [`Repo::remove_if_unchanged`] removes one, and the branch the caller
 //!   created, only when that loses nothing; otherwise it says why it kept them.
+//! - [`Repo::list`] lists every worktree: branch, mode, lock, and whether its
+//!   directory is gone.
+//! - [`Repo::unlock`] clears a lock a simgit process left when it died.
+//! - [`doctor`] reports what a directory's filesystem, and its repository if
+//!   it is in one, are ready for.
 //!
-//! Listing, unlocking, `doctor`, `run`'s workspaces, `gc`, `prune` and
-//! `repair` are still command-line only.
+//! `run`'s workspaces, `gc`, `prune` and `repair` are still command-line only.
 //!
 //! ## Errors
 //!

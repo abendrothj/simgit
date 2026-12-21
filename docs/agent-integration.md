@@ -541,6 +541,7 @@ authority, and keep what safe cleanup refuses.
 | Command line | Library |
 |---|---|
 | `doctor --json` identity preflight | none: the linked code is simgit |
+| `doctor --json` readiness checks | `simgit::doctor(dir)`, a `Doctor` |
 | `add --json --ephemeral --path <path>` | `Repo::add`, with `AddOptions::ephemeral` and `path` |
 | `--attach <branch>`, `--detach` | `Checkout::Attach`, `Checkout::Detached` |
 | `--require-cow` | `AddOptions::require_cow` |
@@ -548,6 +549,8 @@ authority, and keep what safe cleanup refuses.
 | the inside-repository warning on stderr | `Added::warnings` |
 | `remove "$cleanup_token"` | `Repo::remove(&Target::Path(path), &RemoveOptions::default())` |
 | `already_absent: true` | `Removed::already_absent` |
+| `list --json` | `Repo::list`, a `Worktree` each |
+| `unlock <path>`, `was_locked`, `owner_pid` | `Repo::unlock`, `Unlocked` |
 | `--commit -m <message>` | `RemoveOptions::commit` |
 | `--delete-branch`, with `--delete-unmerged` | `BranchDeletion::Merged`, `BranchDeletion::Unmerged` |
 | `--discard-dirty` | `RemoveOptions::discard_dirty` |
@@ -562,11 +565,15 @@ why; it never discards. Pass `Added::origin()`, which is `Created` only for a
 branch `add` made, never for one it attached; record it with the allocation,
 so cleanup still works after the harness restarts.
 
+[Recovery](#6-recover-a-crashed-agent) needs no executable either. `Repo::list`
+shows each worktree's lock; one whose holder is `LockHolder::Simgit` with
+`alive: false` was left by a process that died. `Repo::unlock` clears it and,
+like the command, refuses while that process runs and refuses Git's own lock.
+Then reuse the worktree, or clean it up with `remove_if_unchanged`.
+
 The library's own contract (absolute paths, the environment it reads, threads,
-the two destructive options) is in its crate documentation. Listing worktrees,
-`unlock`, `doctor`, `run`'s workspaces, `gc`, `prune` and `repair` are not in
-the library yet, so [recovery](#6-recover-a-crashed-agent) still needs the
-executable's `unlock`.
+the two destructive options) is in its crate documentation. `run`'s
+workspaces, `gc`, `prune` and `repair` are not in the library yet.
 
 ## Claude Code
 
