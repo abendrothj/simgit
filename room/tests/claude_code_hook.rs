@@ -2617,7 +2617,7 @@ fn session_start_hook_passes_its_message_through() {
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"systemMessage\": \"newer\"}'\n",
             "\"newer\"",
         ),
-        ("#!/bin/sh\nexit 2\n", "needs room 0.5.0 or newer"),
+        ("#!/bin/sh\nexit 2\n", "needs room 0.6.0 or newer"),
     ] {
         let stub = bin.join("room");
         fs::write(&stub, script).unwrap();

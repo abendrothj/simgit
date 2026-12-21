@@ -1,6 +1,6 @@
 {
   "name": "room",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Stores every Claude Code worktree with room (copy-on-write, outside the repository)",
   "hooks": "./integrations/claude-code/hooks.json"
 }
