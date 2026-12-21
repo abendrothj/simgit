@@ -428,7 +428,10 @@ Allocating takes five more locks, and none of them needs `unlock`. An `add`,
 or a `run` that creates its workspace, claims the destination path and, when
 it names a branch, the branch, so two allocations for one path or one branch
 never both proceed. For `add` and `run` the second fails at once; `hook`
-waits for the first to finish and then reuses its worktree. While it
+waits for the first to finish and then reuses its worktree. A claim file
+names its holder's pid while held. A process forked while a claim was held
+keeps a copy of it until it starts its program, so a claim no live process
+names is waited for, up to a second, before it is refused. While it
 uses a baseline it also holds the baseline cache lock shared, which keeps
 `prune` from removing that baseline (see [Baselines and `prune`](#baselines-and-prune)).
 An allocation that finds no baseline for its commit claims building it, so
