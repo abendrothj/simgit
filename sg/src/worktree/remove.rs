@@ -1036,6 +1036,25 @@ mod tests {
         Ok(())
     }
 
+    /// `update-ref -d` deletes what a symbolic ref points at, so deleting
+    /// `alias` would delete `topic`, whose commits nothing else may reach.
+    #[test]
+    fn deleting_a_symbolic_branch_leaves_its_target() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        git(&fixture.repo, ["branch", "topic"])?;
+        git(
+            &fixture.repo,
+            ["symbolic-ref", "refs/heads/alias", "refs/heads/topic"],
+        )?;
+        repo.remove(
+            &Target::Branch("alias".into()),
+            &deleting(BranchDeletion::NoCommitLost),
+        )?;
+        assert!(branch_exists(repo.context(), "topic")?);
+        Ok(())
+    }
+
     #[test]
     fn removing_what_is_already_gone_says_so() -> Result<()> {
         let fixture = Fixture::new()?;

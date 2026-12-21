@@ -645,7 +645,8 @@ pub(crate) fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
-    let deleted = git_output_common(repo, ["update-ref", "-d", &reference, &tip])?;
+    // Without --no-deref a symbolic branch would take the branch it names.
+    let deleted = git_output_common(repo, ["update-ref", "--no-deref", "-d", &reference, &tip])?;
     if deleted.status.success() {
         return Ok(true);
     }
