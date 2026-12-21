@@ -4,7 +4,6 @@ use super::remove::remove_file_if_present;
 use super::repo::{discover_repo, state_dir};
 use super::{emit, overlay, shell_quote, simgit_anywhere, RepoContext};
 use anyhow::{bail, Context, Result};
-use clap::Args;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -618,7 +617,6 @@ pub(super) fn remove_read_lock(path: &Path, read: &ReadLock, label: &str) -> Res
     }
 }
 
-#[derive(Args)]
 pub struct WorktreeUnlock {
     /// Worktree path or branch name. Defaults to the worktree containing the
     /// current directory.

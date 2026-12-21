@@ -56,9 +56,11 @@
 //! simgit remove --commit   # commit and remove
 //! ```
 
+#[cfg(feature = "cli")]
 pub mod cli;
 mod worktree;
 
+#[cfg(feature = "cli")]
 pub use cli::run_cli;
 
 // The libc signal and session calls used across the crate, declared once. A

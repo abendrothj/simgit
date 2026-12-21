@@ -5,7 +5,6 @@
 //! same checkout by cloning an immutable cached baseline when the filesystem
 //! supports it.
 
-use clap::Args;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod add;
@@ -29,7 +28,6 @@ pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
 pub use remove::remove;
 
-#[derive(Args)]
 pub struct WorktreeAdd {
     /// Branch name to create (for example, feat/my-feature). When omitted,
     /// creates a unique `agent/<uuid>` branch unless --detach is used. With
@@ -37,62 +35,49 @@ pub struct WorktreeAdd {
     pub branch: Option<String>,
 
     /// Create a detached worktree without creating or deleting a branch.
-    #[arg(long, conflicts_with = "branch")]
     pub detach: bool,
 
     /// Check out an existing branch at its current commit instead of creating
     /// one. Refused when the branch is missing or already checked out.
-    #[arg(long, requires = "branch", conflicts_with = "base")]
     pub attach: bool,
 
     /// Worktree path. Defaults to a slug of the branch under
     /// `../.simgit/<repo>/`.
-    #[arg(long, value_name = "PATH")]
     pub path: Option<PathBuf>,
 
     /// Check out only these directories (Git cone-mode sparse checkout).
     /// Repeatable. Cuts the worktree's metadata cost proportionally.
-    #[arg(long = "sparse", value_name = "DIR")]
     pub sparse: Vec<String>,
 
     /// Commit-ish to start from. Defaults to HEAD.
-    #[arg(long)]
     pub base: Option<String>,
 
     /// Fail instead of using a normal Git checkout when CoW is unavailable.
-    #[arg(long)]
     pub require_cow: bool,
 
     /// Mark the worktree as ephemeral so `gc` can reap it automatically.
-    #[arg(long)]
     pub ephemeral: bool,
 }
 
-#[derive(Args)]
 pub struct WorktreeRemove {
     /// Worktree path or branch name. Defaults to the worktree containing the
     /// current directory.
     pub target: Option<String>,
 
     /// Commit all changes before removing the worktree.
-    #[arg(long)]
     pub commit: bool,
 
     /// Commit message for --commit.
-    #[arg(short, long, default_value = "simgit remove")]
     pub message: String,
 
     /// Discard uncommitted changes. Without this flag, removal refuses a dirty
     /// worktree.
-    #[arg(long, conflicts_with = "commit")]
     pub discard_dirty: bool,
 
     /// Delete the worktree branch too.
-    #[arg(long)]
     pub delete_branch: bool,
 
     /// Permit deleting a branch that is not merged. Requires --delete-branch.
-    #[arg(long)]
     pub delete_unmerged: bool,
 }
 

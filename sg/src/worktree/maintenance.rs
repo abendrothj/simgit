@@ -14,52 +14,43 @@ use super::repo::{
 };
 use super::{cow, emit, overlay, Caller, RepoContext};
 use anyhow::{bail, Context, Result};
-use clap::Args;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Args, Default)]
+#[derive(Default)]
 pub struct WorktreePrune {
     /// Also delete every cached baseline, including recently used and
     /// still-reachable entries. Fails, to be retried, while an allocation is
     /// using the cache.
-    #[arg(long)]
     pub all: bool,
 }
 
-#[derive(Args, Default)]
+#[derive(Default)]
 pub struct WorktreeGc {
     /// Also allow GC to remove persistent worktrees. Without it, only
     /// ephemeral worktrees are reaped.
-    #[arg(long)]
     pub include_persistent: bool,
 
     /// Only reap worktrees whose branch starts with this prefix.
-    #[arg(long)]
     pub prefix: Option<String>,
 
     /// Reap worktrees idle at least this long (e.g. 90s, 30m, 24h, 7d).
-    #[arg(long, default_value = "24h")]
     pub older_than: String,
 
     /// Reap worktrees with uncommitted changes, discarding those changes.
-    #[arg(long)]
     pub discard_dirty: bool,
 
     /// Delete each reaped worktree's branch.
-    #[arg(long)]
     pub delete_branches: bool,
 
     /// Permit deleting branches that are not merged. Requires
     /// --delete-branches.
-    #[arg(long)]
     pub delete_unmerged: bool,
 
     /// Report what would be reaped without removing anything.
-    #[arg(long)]
     pub dry_run: bool,
 }
 

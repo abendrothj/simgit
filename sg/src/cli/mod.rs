@@ -1,6 +1,7 @@
 //! The command-line layer: argument parsing, output, and the commands that
 //! concern the executable or a terminal rather than a repository.
 
+mod args;
 mod hook;
 mod launch;
 pub mod update;
@@ -29,21 +30,21 @@ enum Commands {
     /// Diagnose repository, filesystem, and worktree-provider readiness.
     Doctor,
     /// Create a real Git linked worktree, using CoW clones when supported.
-    Add(crate::worktree::WorktreeAdd),
+    Add(args::AddArgs),
     /// List linked worktrees using Git's native registry.
     List,
     /// Remove a linked worktree, by path or by branch name.
-    Remove(crate::worktree::WorktreeRemove),
+    Remove(args::RemoveArgs),
     /// Run any command in a workspace; omit the branch to choose interactively.
     Run(launch::WorktreeRun),
     /// Clear a stranded `run` or allocation lock, by path or by branch name.
-    Unlock(crate::worktree::WorktreeUnlock),
+    Unlock(args::UnlockArgs),
     /// Handle an agent harness's hook payload read from stdin.
     Hook(hook::WorktreeHook),
     /// Reap idle/ephemeral worktrees (e.g. abandoned agent sandboxes).
-    Gc(crate::worktree::WorktreeGc),
+    Gc(args::GcArgs),
     /// Prune stale Git registrations and old or unreachable cached baselines.
-    Prune(crate::worktree::WorktreePrune),
+    Prune(args::PruneArgs),
     /// Remount overlay-backed worktrees after a reboot or interrupted mount.
     Repair,
     /// Check for, or install, a newer simgit release.
@@ -151,14 +152,14 @@ fn run() -> Result<()> {
     );
     let result = match cli.command {
         Commands::Doctor => crate::worktree::doctor(json),
-        Commands::Add(args) => crate::worktree::add(args, json),
+        Commands::Add(args) => crate::worktree::add(args.into(), json),
         Commands::List => crate::worktree::list(json),
-        Commands::Remove(args) => crate::worktree::remove(args, json),
+        Commands::Remove(args) => crate::worktree::remove(args.into(), json),
         Commands::Run(args) => launch::run_in_worktree(args, json),
-        Commands::Unlock(args) => crate::worktree::unlock(args, json),
+        Commands::Unlock(args) => crate::worktree::unlock(args.into(), json),
         Commands::Hook(args) => hook::hook(args, json),
-        Commands::Gc(args) => crate::worktree::gc(args, json),
-        Commands::Prune(args) => crate::worktree::prune(args, json),
+        Commands::Gc(args) => crate::worktree::gc(args.into(), json),
+        Commands::Prune(args) => crate::worktree::prune(args.into(), json),
         Commands::Repair => crate::worktree::repair(json),
         Commands::Update(args) => update::update(args, json),
     };
