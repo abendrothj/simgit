@@ -1,23 +1,22 @@
 //! `remove` and teardown, including registrations whose directory is gone.
 
-use super::error::{Refusal, Refused, Step};
+use super::error::{Error, Problem, Refusal, Refused, Step};
 use super::locks::{ensure_unlocked, unfinished, unfinished_worktree, RegistryLock, WorktreeLock};
-use super::maintenance::delete_local_branch;
+use super::maintenance::{delete_local_branch, drop_branch_if_reached};
 use super::registry::{
-    admin_head, git_at_admin, list_worktrees, lookup_worktree_target_in, registration_gone,
-    short_branch, spec_is_path, worktree_dirty, AdminHead, TargetLookup, WorktreeEntry,
+    admin_head, git_at_admin, list_worktrees, lookup_target, lookup_worktree_target_in,
+    registration_gone, short_branch, spec_is_path, worktree_dirty, AdminHead, TargetLookup,
+    WorktreeEntry,
 };
 use super::repo::{
-    default_worktree_path, discover_repo, git_common_command, git_failure, git_output_at,
-    git_output_common, git_path_output, run_command, run_git_at,
-    run_retrying_half_written_registration,
+    default_worktree_path, git_common_command, git_failure, git_output_at, git_output_common,
+    git_path_output, run_command, run_git_at, run_retrying_half_written_registration,
 };
-use super::{emit, overlay, RepoContext, WorktreeRemove};
+use super::{overlay, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
-use serde_json::json;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Recheck dirty state at teardown so a command finishing during GC selection
 /// cannot turn a previously clean workspace into silently discarded work.
@@ -359,17 +358,110 @@ pub(crate) fn remove_file_if_present(path: &Path) -> Result<()> {
     }
 }
 
-pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
-    // Refuse before touching the repository: --delete-unmerged widens branch
-    // deletion, so on its own it silently promises something it cannot do.
-    if args.delete_unmerged && !args.delete_branch {
-        bail!("--delete-unmerged only relaxes branch deletion; pass --delete-branch too");
+/// Which worktree `Repo::remove` removes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Target {
+    /// The worktree at this absolute path.
+    Path(PathBuf),
+    /// The worktree this branch is checked out in.
+    Branch(String),
+}
+
+/// Whether `Repo::remove` deletes the worktree's branch too.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BranchDeletion {
+    /// When Git counts it merged, as `git branch -d` does; otherwise refused.
+    Merged,
+    /// When no commit on it would be lost, every one reached from another
+    /// ref; otherwise the branch is kept, which is no error.
+    NoCommitLost,
+    /// Whatever it holds. Destructive: commits no other ref reaches are lost.
+    Unmerged,
+}
+
+/// How to remove a worktree; the default commits nothing, discards nothing
+/// and keeps the branch.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct RemoveOptions {
+    /// Commit everything in the worktree first, with this message.
+    pub commit: Option<String>,
+    /// Discard uncommitted changes instead of refusing. Destructive.
+    pub discard_dirty: bool,
+    pub delete_branch: Option<BranchDeletion>,
+}
+
+/// What `Repo::remove` did.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Removed {
+    /// The worktree, symlinks resolved; `None` when the target named none.
+    pub path: Option<PathBuf>,
+    /// Nothing was left to remove: the target named no worktree, or its
+    /// directory was gone or empty.
+    pub already_absent: bool,
+    /// The commit `RemoveOptions::commit` made.
+    pub commit: Option<String>,
+    /// A commit was asked for, and there was nothing to commit.
+    pub nothing_to_commit: bool,
+    pub branch_deleted: bool,
+}
+
+impl Repo {
+    /// Remove a worktree. A target already gone is no error: `Removed` says so.
+    pub fn remove(
+        &self,
+        target: &Target,
+        options: &RemoveOptions,
+    ) -> crate::worktree::Result<Removed> {
+        (|| {
+            let repo = self.context();
+            if let Target::Path(path) = target {
+                if !path.is_absolute() {
+                    bail!("the worktree path must be absolute: {}", path.display());
+                }
+            }
+            // One listing serves the lookup and the entry: each reads every
+            // registration.
+            let entries = list_worktrees(repo)?;
+            let lookup = lookup_target(repo, &entries, target);
+            let branch = match target {
+                Target::Branch(branch) => Some(branch.as_str()),
+                Target::Path(_) => None,
+            };
+            remove_resolved(repo, entries, lookup, branch, options)
+        })()
+        .map_err(Error::new)
     }
-    let cwd = std::env::current_dir()?;
-    let repo = discover_repo(&cwd)?;
-    // One listing serves the lookup and the entry: each reads every registration.
-    let entries = list_worktrees(&repo)?;
-    let (target, gone) = match lookup_worktree_target_in(&repo, &entries, args.target.as_deref())? {
+}
+
+/// `remove` for the CLI's reference: a path relative to where it runs, else a
+/// branch, or (`None`) the worktree it runs in.
+pub(crate) fn remove_reference(
+    repo: &Repo,
+    reference: Option<&str>,
+    options: &RemoveOptions,
+) -> Result<Removed> {
+    let repo = repo.context();
+    let entries = list_worktrees(repo)?;
+    let lookup = lookup_worktree_target_in(repo, &entries, reference)?;
+    // A path that is gone names no branch; a name that is not a path may.
+    let branch = reference.filter(|reference| !spec_is_path(reference));
+    remove_resolved(repo, entries, lookup, branch, options)
+}
+
+/// Remove what `lookup` found among `entries`. `branch` is the branch an
+/// absent target names, for deleting it all the same.
+fn remove_resolved(
+    repo: &RepoContext,
+    entries: Vec<WorktreeEntry>,
+    lookup: TargetLookup,
+    branch: Option<&str>,
+    options: &RemoveOptions,
+) -> Result<Removed> {
+    let (target, gone) = match lookup {
         TargetLookup::Found(path) => (path, false),
         // Deleted by hand: only the registration is left, and it still names
         // the branch for --delete-branch.
@@ -377,10 +469,10 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
         // Removing what is already gone is the state the caller asked for. An
         // agent that crashed mid-cleanup, or handed the same cleanup token
         // back twice, must not have to tell the two cases apart.
-        TargetLookup::Absent(spec) => return remove_absent(&repo, &spec, &args, json),
+        TargetLookup::Absent(spec) => return remove_absent(repo, &spec, branch, options),
         // A directory that is no longer registered is not a worktree, however
         // much it looks like one: finishing that teardown is its own path.
-        TargetLookup::Stray(path) => return remove_stray(&repo, &path, &args, json),
+        TargetLookup::Stray(path) => return remove_stray(repo, &path, options),
     };
     let entry = entries.into_iter().find(|entry| entry.path == target);
     // Git cannot remove the main worktree, so refuse before --commit commits
@@ -388,47 +480,45 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
     // with no lock to find (a bare repository) is still named as such.
     if entry.as_ref().is_some_and(|entry| entry.is_main) {
         let refusal = Refusal::MainCheckout { path: target };
-        return Err(Refused::new(&repo, refusal).into());
+        return Err(Refused::new(repo, refusal).into());
     }
-    let lock = ensure_unlocked(&repo, &target)?;
+    let lock = ensure_unlocked(repo, &target)?;
+    let committing = options.commit.as_deref().filter(|_| !gone);
     // Committing an unpopulated worktree would record every file as deleted.
-    if args.commit && !gone && unfinished(&lock) {
-        return Err(unfinished_worktree(&repo, &target, Step::Remove));
+    if committing.is_some() && unfinished(&lock) {
+        return Err(unfinished_worktree(repo, &target, Step::Remove));
     }
     let branch = entry
         .and_then(|entry| entry.branch)
-        .or_else(|| overlay::branch(&repo, &target));
+        .or_else(|| overlay::branch(repo, &target));
     // Fail before anything is torn down: a detached worktree has no branch to
     // delete, and silently reporting success would hide the mistake.
-    if args.delete_branch && branch.is_none() {
+    if options.delete_branch.is_some() && branch.is_none() {
         let refusal = Refusal::Detached { path: target };
-        return Err(Refused::new(&repo, refusal).into());
+        return Err(Refused::new(repo, refusal).into());
     }
-    // Before --commit makes a commit; teardown rechecks in case a commit lands
-    // between here and there.
-    refuse_unreached_head(&repo, &target)?;
+    // Before committing; teardown rechecks in case a commit lands between
+    // here and there.
+    refuse_unreached_head(repo, &target)?;
     // A detached worktree's commit would be reached by no ref, so teardown
     // would refuse it, after the commit, on every retry.
-    if args.commit && !gone && branch.is_none() && worktree_dirty(&target)? {
-        return Err(Refused::new(&repo, Refusal::DetachedCommit { path: target }).into());
+    if committing.is_some() && branch.is_none() && worktree_dirty(&target)? {
+        return Err(Refused::new(repo, Refusal::DetachedCommit { path: target }).into());
     }
     // A commit that succeeded is never rolled back when a later step fails: it
     // is the work the caller asked to keep, and an "atomic" remove that
     // un-commits it would trade a visible seam for destroyed work. The failure
     // says so instead.
     let mut commit = None;
+    let mut nothing_to_commit = false;
     // A deleted worktree holds nothing left to commit.
-    if args.commit && !gone {
+    if let Some(message) = committing {
         run_git_at(&target, ["add", "-A"]).context("stage worktree changes")?;
         let diff = git_output_at(&target, ["diff", "--cached", "--quiet"])?;
         match diff.status.code() {
-            Some(0) => {
-                if !json {
-                    eprintln!("no changes to commit");
-                }
-            }
+            Some(0) => nothing_to_commit = true,
             Some(1) => {
-                run_git_at(&target, ["commit", "-m", &args.message])
+                run_git_at(&target, ["commit", "-m", message])
                     .context("commit worktree changes")?;
                 commit = Some(git_path_output(&target, ["rev-parse", "HEAD"])?);
             }
@@ -436,76 +526,73 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
         }
     }
 
-    teardown_worktree(&repo, &target, args.discard_dirty)
+    teardown_worktree(repo, &target, options.discard_dirty)
         .map_err(|error| annotate_commit_kept(error, commit.as_deref(), branch.as_deref()))?;
 
-    let mut branch_deleted = false;
-    if let (true, Some(reference)) = (args.delete_branch, branch) {
-        delete_local_branch(&repo, &reference, args.delete_unmerged).map_err(|error| {
-            // The worktree is gone by now, so a retry by path can no longer
-            // name this branch. Hand back the form that still works.
-            let name = short_branch(&reference);
-            error.context(format!(
-                "the worktree is removed, but branch {name} was not deleted; \
-                 retry with `simgit remove {name} --delete-branch`"
-            ))
-        })?;
-        branch_deleted = true;
-    }
-
-    if json {
-        emit(&json!({
-            "removed": target.display().to_string(),
-            "already_absent": gone,
-            "committed": commit.is_some(),
-            "commit": commit,
-            "branch_deleted": branch_deleted,
-        }));
-    } else if gone {
-        println!("{} (already absent)", target.display());
-    } else {
-        println!("{}", target.display());
-    }
-    Ok(())
+    let branch_deleted = match (options.delete_branch, branch) {
+        (Some(deletion), Some(reference)) => {
+            delete_branch(repo, &reference, deletion).map_err(|cause| {
+                // The worktree is gone by now, so a retry by path can no
+                // longer name this branch.
+                let branch = short_branch(&reference).to_owned();
+                anyhow::Error::from(Problem::BranchKept { branch, cause })
+            })?
+        }
+        _ => false,
+    };
+    Ok(Removed {
+        path: Some(target),
+        already_absent: gone,
+        commit,
+        nothing_to_commit,
+        branch_deleted,
+    })
 }
 
-/// Report a target that names no worktree, and still honour `--delete-branch`
-/// for a branch whose worktree is already gone — the ref outliving its
-/// checkout is exactly the leftover the flag exists to clean up.
-fn remove_absent(repo: &RepoContext, spec: &str, args: &WorktreeRemove, json: bool) -> Result<()> {
+/// Delete the branch `reference` as `deletion` allows; whether it went.
+fn delete_branch(repo: &RepoContext, reference: &str, deletion: BranchDeletion) -> Result<bool> {
+    match deletion {
+        BranchDeletion::Merged => delete_local_branch(repo, reference, false).map(|()| true),
+        BranchDeletion::Unmerged => delete_local_branch(repo, reference, true).map(|()| true),
+        BranchDeletion::NoCommitLost => drop_branch_if_reached(repo, short_branch(reference)),
+    }
+}
+
+/// Report a target `spec` that names no worktree, and still delete `branch`
+/// on request — the ref outliving its checkout is exactly the leftover branch
+/// deletion exists to clean up.
+fn remove_absent(
+    repo: &RepoContext,
+    spec: &str,
+    branch: Option<&str>,
+    options: &RemoveOptions,
+) -> Result<Removed> {
     let mut branch_deleted = false;
-    if args.delete_branch {
+    if let Some(deletion) = options.delete_branch {
         // A path that is gone names no branch: the registration that mapped
         // one to the other went with it. Reporting `branch_deleted: false`
         // here reads as "there was nothing to delete", which is a guess.
-        if spec_is_path(spec) {
+        let Some(branch) = branch else {
             bail!(
                 "cannot infer a branch from an already-removed path; pass the branch name\n\
                  {spec} no longer exists, so nothing records which branch it held"
             );
-        }
+        };
         // `show-ref --verify` failing means the ref is gone too, and then
         // nothing of this workspace is left to delete.
-        let reference = format!("refs/heads/{spec}");
+        let reference = format!("refs/heads/{branch}");
         let exists = git_output_common(repo, ["show-ref", "--verify", "--quiet", &reference])?;
         if exists.status.success() {
-            delete_local_branch(repo, &reference, args.delete_unmerged)?;
-            branch_deleted = true;
+            branch_deleted = delete_branch(repo, &reference, deletion)?;
         }
     }
-
-    if json {
-        emit(&json!({
-            "removed": spec,
-            "already_absent": true,
-            "committed": false,
-            "commit": null,
-            "branch_deleted": branch_deleted,
-        }));
-    } else {
-        println!("{spec} (already absent)");
-    }
-    Ok(())
+    Ok(Removed {
+        path: None,
+        already_absent: true,
+        commit: None,
+        nothing_to_commit: false,
+        branch_deleted,
+    })
 }
 
 /// Finish a teardown Git left half-done.
@@ -515,8 +602,8 @@ fn remove_absent(repo: &RepoContext, spec: &str, args: &WorktreeRemove, json: bo
 /// enough. What survives is an empty directory that is no longer a worktree,
 /// and a retried cleanup has to converge on it instead of asking Git about a
 /// checkout Git has already forgotten.
-fn remove_stray(repo: &RepoContext, path: &Path, args: &WorktreeRemove, json: bool) -> Result<()> {
-    if args.delete_branch {
+fn remove_stray(repo: &RepoContext, path: &Path, options: &RemoveOptions) -> Result<Removed> {
+    if options.delete_branch.is_some() {
         bail!(
             "cannot infer a branch from a path that is no longer a worktree; pass the branch name\n\
              {} is not registered, so nothing records which branch it held",
@@ -533,19 +620,13 @@ fn remove_stray(repo: &RepoContext, path: &Path, args: &WorktreeRemove, json: bo
     // Best effort: whatever stopped Git from unlinking this directory stops
     // simgit too, and the worktree the caller asked about is gone either way.
     let _ = fs::remove_dir(path);
-
-    if json {
-        emit(&json!({
-            "removed": path.display().to_string(),
-            "already_absent": true,
-            "committed": false,
-            "commit": null,
-            "branch_deleted": false,
-        }));
-    } else {
-        println!("{} (already absent)", path.display());
-    }
-    Ok(())
+    Ok(Removed {
+        path: Some(path.to_path_buf()),
+        already_absent: true,
+        commit: None,
+        nothing_to_commit: false,
+        branch_deleted: false,
+    })
 }
 
 fn is_empty_dir(path: &Path) -> Result<bool> {
@@ -663,13 +744,173 @@ mod tests {
     use super::*;
     use crate::worktree::add::WorktreeKind;
     use crate::worktree::error::{refusal_of, refused_of, Refusal, Step};
+    use crate::worktree::registry::list_worktrees;
     use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
+    use crate::worktree::test_support::git;
     use crate::worktree::test_support::{
         add_git_worktree, branch_exists, resolve_commit_at, Fixture,
     };
-    use crate::worktree::WorktreeRemove;
+    use crate::worktree::{AddOptions, Checkout, NewBranch};
     use anyhow::Result;
     use std::fs;
+
+    fn new_branch(repo: &Repo, at: PathBuf, name: &str) -> Result<PathBuf> {
+        let mut options = AddOptions::new(Checkout::New(NewBranch::Named(name.to_owned())));
+        options.path = Some(at.join(name));
+        Ok(repo.add(&options)?.path)
+    }
+
+    // Each commit its own: identical ones made in one second share a hash.
+    fn commit_in(worktree: &Path) -> Result<()> {
+        fs::write(
+            worktree.join("work.txt"),
+            worktree.as_os_str().as_encoded_bytes(),
+        )?;
+        run_git_at(worktree, ["add", "."])?;
+        run_git_at(worktree, ["commit", "-q", "-m", "work"])
+    }
+
+    fn deleting(deletion: BranchDeletion) -> RemoveOptions {
+        RemoveOptions {
+            delete_branch: Some(deletion),
+            ..RemoveOptions::default()
+        }
+    }
+
+    #[test]
+    fn remove_deletes_the_branch_as_each_mode_allows() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let root = || fixture.root.clone();
+
+        // Merged: an untouched branch goes with its worktree.
+        let path = new_branch(&repo, root(), "merged")?;
+        let removed = repo.remove(
+            &Target::Path(path.clone()),
+            &deleting(BranchDeletion::Merged),
+        )?;
+        assert_eq!(removed.path.as_deref(), Some(path.as_path()));
+        assert!(removed.branch_deleted && !removed.already_absent);
+        assert!(!path.exists());
+        assert!(!branch_exists(context, "merged")?);
+
+        // Merged refuses work Git does not count merged, once the worktree is gone.
+        let path = new_branch(&repo, root(), "ahead")?;
+        commit_in(&path)?;
+        let error = repo
+            .remove(
+                &Target::Branch("ahead".into()),
+                &deleting(BranchDeletion::Merged),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error.refusal(), Some(Refusal::Unmerged { branch }) if branch == "ahead"),
+            "{error}"
+        );
+        assert!(!path.exists());
+        assert!(branch_exists(context, "ahead")?);
+
+        // NoCommitLost keeps a branch with work of its own, and that is no error,
+        let path = new_branch(&repo, root(), "kept")?;
+        commit_in(&path)?;
+        let removed = repo.remove(
+            &Target::Branch("kept".into()),
+            &deleting(BranchDeletion::NoCommitLost),
+        )?;
+        assert!(!removed.branch_deleted);
+        assert!(!path.exists());
+        assert!(branch_exists(context, "kept")?);
+        // but deletes one whose commits another ref holds.
+        let path = new_branch(&repo, root(), "reached")?;
+        commit_in(&path)?;
+        git(&fixture.repo, ["branch", "holder", "reached"])?;
+        let removed = repo.remove(&Target::Path(path), &deleting(BranchDeletion::NoCommitLost))?;
+        assert!(removed.branch_deleted);
+        assert!(!branch_exists(context, "reached")?);
+
+        // Unmerged drops the work.
+        let path = new_branch(&repo, root(), "dropped")?;
+        commit_in(&path)?;
+        let removed = repo.remove(&Target::Path(path), &deleting(BranchDeletion::Unmerged))?;
+        assert!(removed.branch_deleted);
+        assert!(!branch_exists(context, "dropped")?);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_commits_first_and_names_the_commit_a_failed_teardown_keeps() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let committing = RemoveOptions {
+            commit: Some("keep the work".into()),
+            ..RemoveOptions::default()
+        };
+
+        let clean = new_branch(&repo, fixture.root.clone(), "clean")?;
+        let removed = repo.remove(&Target::Path(clean), &committing)?;
+        assert!(removed.nothing_to_commit);
+        assert_eq!(removed.commit, None);
+
+        let parent = fixture.root.join("read-only");
+        let path = new_branch(&repo, parent.clone(), "work")?;
+        let base = resolve_commit(repo.context(), "refs/heads/work")?;
+        fs::write(path.join("work.txt"), "result")?;
+        // Git can empty the worktree but not unlink it from a read-only parent.
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))?;
+        if fs::write(parent.join("probe"), "").is_ok() {
+            eprintln!("skipped: root ignores directory permissions");
+            return Ok(());
+        }
+        let result = repo.remove(&Target::Path(path), &committing);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+        let error = result.unwrap_err();
+        let tip = resolve_commit(repo.context(), "refs/heads/work")?;
+        assert_ne!(tip, base);
+        assert!(error.to_string().contains(&tip[..12]), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn removing_what_is_already_gone_says_so() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let keep = RemoveOptions::default();
+
+        let path = new_branch(&repo, fixture.root.clone(), "twice")?;
+        assert!(
+            !repo
+                .remove(&Target::Path(path.clone()), &keep)?
+                .already_absent
+        );
+        let again = repo.remove(&Target::Path(path), &keep)?;
+        assert!(again.already_absent);
+        assert_eq!(again.path, None);
+
+        // A branch without a worktree is absent, and still deleted on request.
+        let branch = repo.remove(
+            &Target::Branch("twice".into()),
+            &deleting(BranchDeletion::Merged),
+        )?;
+        assert!(branch.already_absent && branch.branch_deleted);
+        assert_eq!(branch.path, None);
+
+        // Deleted by hand: only the registration was left, and it goes.
+        let gone = new_branch(&repo, fixture.root.clone(), "gone")?;
+        fs::remove_dir_all(&gone)?;
+        let removed = repo.remove(&Target::Path(gone.clone()), &keep)?;
+        assert!(removed.already_absent);
+        assert_eq!(removed.path, Some(gone.clone()));
+        let entries = list_worktrees(repo.context())?;
+        assert!(!entries.iter().any(|entry| entry.path == gone));
+
+        let error = repo
+            .remove(&Target::Path(PathBuf::from("relative")), &keep)
+            .unwrap_err();
+        assert!(error.to_string().contains("absolute"), "{error}");
+        Ok(())
+    }
 
     /// Teardown refuses uncommitted work as a typed refusal naming the branch,
     /// so a library caller can word its own way forward.
@@ -702,20 +943,12 @@ mod tests {
     fn stray_removal_clears_an_empty_shell_and_refuses_one_holding_files() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
-        let args = WorktreeRemove {
-            target: None,
-            commit: false,
-            message: "simgit remove".to_owned(),
-            discard_dirty: false,
-            delete_branch: false,
-            delete_unmerged: false,
-        };
+        let args = RemoveOptions::default();
 
         let occupied = fixture.root.join("occupied");
         fs::create_dir_all(&occupied)?;
         fs::write(occupied.join("work.txt"), "unexplained")?;
-        let refused =
-            remove_stray(&repo, &occupied, &args, false).expect_err("files must not be deleted");
+        let refused = remove_stray(&repo, &occupied, &args).expect_err("files must not be deleted");
         assert!(
             matches!(
                 refusal_of(&refused),
@@ -727,7 +960,7 @@ mod tests {
 
         let empty = fixture.root.join("empty");
         fs::create_dir_all(&empty)?;
-        remove_stray(&repo, &empty, &args, false)?;
+        remove_stray(&repo, &empty, &args)?;
         assert!(!empty.exists());
         Ok(())
     }

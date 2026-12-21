@@ -387,6 +387,12 @@ pub(crate) enum Problem {
     BaselineIncomplete { path: PathBuf },
     /// The repository's directory has no parent to put worktrees beside.
     NoWorktreeRoot { home: PathBuf },
+    /// The worktree went, but deleting its `branch` failed with `cause`; the
+    /// path no longer names the branch, so a retry has to.
+    BranchKept {
+        branch: String,
+        cause: anyhow::Error,
+    },
     /// A failed allocation kept its lock on `path`. `context` leads the
     /// message, ending in its own separator; `cause` is what failed.
     StillLocked {
@@ -432,6 +438,11 @@ impl fmt::Display for Problem {
                  SIMGIT_WORKTREE_ROOT",
                 home.display()
             ),
+            Problem::BranchKept { branch, .. } => write!(
+                f,
+                "the worktree is removed, but branch {branch} was not deleted; remove the \
+                 branch by name to retry"
+            ),
             Problem::StillLocked { context, .. } => write!(
                 f,
                 "{context}the worktree is still locked; release its lock to remove it"
@@ -443,7 +454,9 @@ impl fmt::Display for Problem {
 impl std::error::Error for Problem {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Problem::StillLocked { cause, .. } => Some(cause.as_ref()),
+            Problem::BranchKept { cause, .. } | Problem::StillLocked { cause, .. } => {
+                Some(cause.as_ref())
+            }
             _ => None,
         }
     }
@@ -511,6 +524,10 @@ mod tests {
             Problem::StillLocked {
                 path: PathBuf::from("/wt"),
                 context: String::new(),
+                cause: anyhow::anyhow!("failed"),
+            },
+            Problem::BranchKept {
+                branch: "agent/x".to_owned(),
                 cause: anyhow::anyhow!("failed"),
             },
         ];

@@ -5,7 +5,7 @@ use super::maintenance::registered_worktree;
 use super::repo::{
     absolute_path, canonical_path, discover_repo, git_failure, git_output_at, git_output_common,
 };
-use super::{overlay, Mode, RepoContext};
+use super::{overlay, Mode, RepoContext, Target};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -104,7 +104,8 @@ pub(super) fn lookup_worktree_target(
 }
 
 /// `lookup_worktree_target` against a listing of the registry already made,
-/// so a caller that needs the entry too lists it once.
+/// so a caller that needs the entry too lists it once. The reference is tried
+/// as a path first, then as a branch.
 pub(super) fn lookup_worktree_target_in(
     repo: &RepoContext,
     entries: &[WorktreeEntry],
@@ -113,35 +114,59 @@ pub(super) fn lookup_worktree_target_in(
     let Some(spec) = target else {
         return Ok(TargetLookup::Found(repo.top_level.clone()));
     };
-    let as_path = absolute_path(PathBuf::from(spec))?;
-    let canonical = canonical_path(&as_path);
-    let stray = if as_path.exists() {
-        if is_registered_worktree(repo, entries, &canonical) {
-            return Ok(TargetLookup::Found(canonical));
+    let by_path = lookup_path(repo, entries, &absolute_path(PathBuf::from(spec))?);
+    if matches!(by_path, TargetLookup::Found(_) | TargetLookup::Gone(_)) {
+        return Ok(by_path);
+    }
+    // An unregistered directory must not shadow a branch of the same name.
+    Ok(match (lookup_branch(repo, entries, spec), by_path) {
+        (TargetLookup::Absent(_), TargetLookup::Stray(path)) => TargetLookup::Stray(path),
+        (TargetLookup::Absent(_), _) => TargetLookup::Absent(spec.to_owned()),
+        (by_branch, _) => by_branch,
+    })
+}
+
+/// What `target` names, against a listing of the registry already made.
+pub(super) fn lookup_target(
+    repo: &RepoContext,
+    entries: &[WorktreeEntry],
+    target: &Target,
+) -> TargetLookup {
+    match target {
+        Target::Path(path) => lookup_path(repo, entries, path),
+        Target::Branch(branch) => lookup_branch(repo, entries, branch),
+    }
+}
+
+/// What the absolute `path` is: a registered worktree, live or deleted by
+/// hand, a directory Git no longer registers, or nothing.
+fn lookup_path(repo: &RepoContext, entries: &[WorktreeEntry], path: &Path) -> TargetLookup {
+    let canonical = canonical_path(path);
+    if path.exists() {
+        match is_registered_worktree(repo, entries, &canonical) {
+            true => TargetLookup::Found(canonical),
+            false => TargetLookup::Stray(canonical),
         }
-        // An unregistered directory must not shadow a branch of the same name,
-        // so it is remembered rather than returned here.
-        Some(canonical)
     } else if registration_gone(repo, &canonical)
         && is_registered_worktree(repo, entries, &canonical)
     {
-        return Ok(TargetLookup::Gone(canonical));
+        TargetLookup::Gone(canonical)
     } else {
-        None
-    };
-    if let Some(path) = path_for_branch(entries, spec) {
-        return Ok(if registration_gone(repo, &path) {
-            TargetLookup::Gone(path)
-        } else {
-            TargetLookup::Found(path)
-        });
+        TargetLookup::Absent(path.display().to_string())
     }
-    if let Some(path) = overlay::worktree_for_branch(repo, spec) {
-        return Ok(TargetLookup::Found(path));
+}
+
+/// The worktree `branch` is checked out in, live or deleted by hand.
+fn lookup_branch(repo: &RepoContext, entries: &[WorktreeEntry], branch: &str) -> TargetLookup {
+    if let Some(path) = path_for_branch(entries, branch) {
+        return match registration_gone(repo, &path) {
+            true => TargetLookup::Gone(path),
+            false => TargetLookup::Found(path),
+        };
     }
-    match stray {
-        Some(path) => Ok(TargetLookup::Stray(path)),
-        None => Ok(TargetLookup::Absent(spec.to_owned())),
+    match overlay::worktree_for_branch(repo, branch) {
+        Some(path) => TargetLookup::Found(path),
+        None => TargetLookup::Absent(branch.to_owned()),
     }
 }
 

@@ -634,7 +634,8 @@ pub(crate) fn branch_tip(repo: &RepoContext, branch: &str) -> Result<Option<Stri
 /// between makes Git refuse it and the branch stays.
 pub(crate) fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result<bool> {
     if branch == "main" || branch == "master" {
-        bail!("refusing to delete primary branch '{branch}'");
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::PrimaryBranch { branch }).into());
     }
     let Some(tip) = branch_tip(repo, branch)? else {
         return Ok(false);

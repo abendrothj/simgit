@@ -7,6 +7,7 @@ mod launch;
 mod render;
 pub mod update;
 
+use crate::worktree::remove::remove_reference;
 use crate::worktree::{emit, Repo};
 use clap::{Parser, Subcommand};
 use render::Wording;
@@ -151,6 +152,36 @@ fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `simgit remove`: remove the worktree and print what went.
+fn remove(args: args::RemoveArgs, json: bool) -> anyhow::Result<()> {
+    let options = args.options()?;
+    let repo = Repo::discover(&std::env::current_dir()?)?;
+    let reference = args.target.as_deref();
+    let removed = remove_reference(&repo, reference, &options)?;
+    if removed.nothing_to_commit && !json {
+        eprintln!("no changes to commit");
+    }
+    // Nothing resolved: the reference is said back as given.
+    let removed_text = match &removed.path {
+        Some(path) => path.display().to_string(),
+        None => reference.unwrap_or_default().to_owned(),
+    };
+    if json {
+        emit(&json!({
+            "removed": removed_text,
+            "already_absent": removed.already_absent,
+            "committed": removed.commit.is_some(),
+            "commit": removed.commit,
+            "branch_deleted": removed.branch_deleted,
+        }));
+    } else if removed.already_absent {
+        println!("{removed_text} (already absent)");
+    } else {
+        println!("{removed_text}");
+    }
+    Ok(())
+}
+
 /// Runs the command; a failure comes back as the diagnostic to print.
 fn run() -> std::result::Result<(), String> {
     restore_default_sigpipe();
@@ -187,7 +218,7 @@ fn run() -> std::result::Result<(), String> {
         Commands::Doctor => crate::worktree::doctor(json),
         Commands::Add(args) => add(args, json),
         Commands::List => crate::worktree::list(json),
-        Commands::Remove(args) => crate::worktree::remove(args.into(), json),
+        Commands::Remove(args) => remove(args, json),
         Commands::Run(args) => launch::run_in_worktree(args, json),
         Commands::Unlock(args) => crate::worktree::unlock(args.into(), json),
         Commands::Hook(args) => hook::hook(args, json),

@@ -2,7 +2,8 @@
 //! conversion into its options.
 
 use crate::worktree::{
-    AddOptions, Checkout, NewBranch, WorktreeGc, WorktreePrune, WorktreeRemove, WorktreeUnlock,
+    AddOptions, BranchDeletion, Checkout, NewBranch, RemoveOptions, WorktreeGc, WorktreePrune,
+    WorktreeUnlock,
 };
 use clap::Args;
 use std::path::{Path, PathBuf};
@@ -96,16 +97,24 @@ pub struct RemoveArgs {
     pub delete_unmerged: bool,
 }
 
-impl From<RemoveArgs> for WorktreeRemove {
-    fn from(args: RemoveArgs) -> Self {
-        Self {
-            target: args.target,
-            commit: args.commit,
-            message: args.message,
-            discard_dirty: args.discard_dirty,
-            delete_branch: args.delete_branch,
-            delete_unmerged: args.delete_unmerged,
-        }
+impl RemoveArgs {
+    /// The options these flags ask for.
+    pub(super) fn options(&self) -> anyhow::Result<RemoveOptions> {
+        let delete_branch = match (self.delete_branch, self.delete_unmerged) {
+            (false, false) => None,
+            (true, false) => Some(BranchDeletion::Merged),
+            (true, true) => Some(BranchDeletion::Unmerged),
+            // Refused before touching the repository: on its own it silently
+            // promises something it cannot do.
+            (false, true) => anyhow::bail!(
+                "--delete-unmerged only relaxes branch deletion; pass --delete-branch too"
+            ),
+        };
+        Ok(RemoveOptions {
+            commit: self.commit.then(|| self.message.clone()),
+            discard_dirty: self.discard_dirty,
+            delete_branch,
+        })
     }
 }
 

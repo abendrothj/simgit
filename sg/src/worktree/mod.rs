@@ -29,7 +29,7 @@ pub use error::{Claim, Error, LockHolder, Refusal, Result};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
-pub use remove::remove;
+pub use remove::{BranchDeletion, RemoveOptions, Removed, Target};
 
 /// What `run` and the hook ask for: the branch's worktree, reused or created
 /// with these settings. `Repo::reuse_or_add` replaces it.
@@ -54,28 +54,6 @@ pub(crate) struct WorktreeAdd {
 
     /// Mark the worktree as ephemeral so `gc` can reap it automatically.
     pub ephemeral: bool,
-}
-
-pub struct WorktreeRemove {
-    /// Worktree path or branch name. Defaults to the worktree containing the
-    /// current directory.
-    pub target: Option<String>,
-
-    /// Commit all changes before removing the worktree.
-    pub commit: bool,
-
-    /// Commit message for --commit.
-    pub message: String,
-
-    /// Discard uncommitted changes. Without this flag, removal refuses a dirty
-    /// worktree.
-    pub discard_dirty: bool,
-
-    /// Delete the worktree branch too.
-    pub delete_branch: bool,
-
-    /// Permit deleting a branch that is not merged. Requires --delete-branch.
-    pub delete_unmerged: bool,
 }
 
 /// A Git repository, found from a directory inside it: its main checkout, a

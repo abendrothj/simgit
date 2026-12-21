@@ -64,6 +64,10 @@ fn problem_worded(problem: &Problem) -> String {
             "{} has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
             home.display()
         ),
+        Problem::BranchKept { branch, .. } => format!(
+            "the worktree is removed, but branch {branch} was not deleted; \
+             retry with `simgit remove {branch} --delete-branch`"
+        ),
         Problem::StillLocked { path, context, .. } => format!(
             "{context}the worktree is still locked; release it with: simgit unlock {}",
             shell_quote(path)
@@ -632,6 +636,18 @@ mod tests {
             assert_eq!(links(&error, Wording::Cli), [text]);
             assert_eq!(links(&error, Wording::Hook), [text]);
         }
+        let error = anyhow::Error::from(Problem::BranchKept {
+            branch: "agent/x".to_owned(),
+            cause: anyhow::anyhow!("branch 'agent/x' is not fully merged"),
+        });
+        assert_eq!(
+            links(&error, Wording::Cli),
+            [
+                "the worktree is removed, but branch agent/x was not deleted; \
+                 retry with `simgit remove agent/x --delete-branch`",
+                "branch 'agent/x' is not fully merged",
+            ]
+        );
 
         // The cause stays in the chain, a refusal in it worded too.
         let cause = anyhow::Error::from(Refused {
