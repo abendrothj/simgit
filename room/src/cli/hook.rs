@@ -492,7 +492,7 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         }
         Outcome::Kept(Kept::Unmounted) => {
             bail!(
-                "{} is an overlay whose mount is gone; keeping it. Run `simgit repair` \
+                "{} is an overlay whose mount is gone; keeping it. Run `room repair` \
                  to mount it again",
                 worktree.path.display()
             )

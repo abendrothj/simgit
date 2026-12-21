@@ -2116,13 +2116,13 @@ fn stop_keeps_an_overlay_whose_mount_is_gone_and_says_so() {
     let output = fixture.hook(&[], stop_payload("a9", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("simgit repair"),
+        stderr(&output).contains("room repair"),
         "{}",
         stderr(&output)
     );
     assert!(path.is_dir());
     assert!(overlay.join("upper/work.txt").is_file());
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a9"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a9"));
 }
 
 #[test]
