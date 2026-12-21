@@ -496,12 +496,18 @@ pub(super) fn git_command_at(path: &Path) -> Result<Command> {
 /// Git in the worktree at `path` itself. Without a `.git` there, Git would run
 /// in an enclosing repository instead, as in an overlay whose mount is gone.
 /// The ceiling also stops Git looking up when the `.git` found is no
-/// repository, or vanishes after this check.
+/// repository, or vanishes after this check. It is the resolved parent, as Git
+/// resolves its own directory; Git splits the list on `:`, so a parent whose
+/// path holds one sets no ceiling, as before.
 fn git_command_in_worktree(path: &Path) -> Result<Command> {
     match path.join(".git").try_exists() {
         Ok(true) => {
             let mut command = git_command_at(path)?;
-            if let Some(parent) = absolute_path(path.to_path_buf())?.parent() {
+            let resolved = match fs::canonicalize(path) {
+                Ok(resolved) => resolved,
+                Err(_) => absolute_path(path.to_path_buf())?,
+            };
+            if let Some(parent) = resolved.parent() {
                 command.env("GIT_CEILING_DIRECTORIES", parent);
             }
             Ok(command)

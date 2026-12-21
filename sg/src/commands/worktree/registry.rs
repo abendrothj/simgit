@@ -486,6 +486,10 @@ mod tests {
         fs::create_dir_all(inside.join(".git"))?;
         fs::write(fixture.repo.join(".git/info/exclude"), "mountpoint/\n")?;
         assert!(worktree_dirty(&inside).is_err());
+        // Reached through a symlink from elsewhere, Git still stops above it.
+        let link = fixture.root.join("link");
+        std::os::unix::fs::symlink(&inside, &link)?;
+        assert!(worktree_dirty(&link).is_err());
         Ok(())
     }
 
