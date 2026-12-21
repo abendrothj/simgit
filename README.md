@@ -101,8 +101,7 @@ brew install abendrothj/tap/room
 cargo install roomtree --locked
 cargo binstall roomtree
 
-# Verify the install. `doctor` runs anywhere, so this works before there is a
-# repository to check.
+# Check the install. doctor needs no repository, so run it from anywhere.
 room doctor --json
 ```
 
