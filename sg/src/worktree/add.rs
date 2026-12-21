@@ -13,7 +13,7 @@ use super::repo::{
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
     resolve_commit, run_command, run_git_at, utf8_path,
 };
-use super::{cow, emit, index, overlay, shell_quote, PopulateMode, RepoContext, WorktreeAdd};
+use super::{cow, emit, index, overlay, shell_quote, Mode, RepoContext, WorktreeAdd};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::fs;
@@ -55,7 +55,7 @@ pub(crate) struct CreatedWorktree {
     pub(crate) target: PathBuf,
     pub(crate) branch: Option<String>,
     pub(super) base: String,
-    pub(crate) mode: PopulateMode,
+    pub(crate) mode: Mode,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -145,13 +145,9 @@ pub(crate) fn create_worktree(
 
     let branch_arg = branch.unwrap_or("");
     let populated = match mode {
-        PopulateMode::CowClone => {
-            allocate_cow_worktree(repo, branch_arg, &target, &base, kind, &sparse)
-        }
-        PopulateMode::Overlay => allocate_overlay_worktree(repo, branch_arg, &target, &base, kind),
-        PopulateMode::GitCheckout => {
-            allocate_git_worktree(repo, branch_arg, &target, &base, kind, &sparse)
-        }
+        Mode::CowClone => allocate_cow_worktree(repo, branch_arg, &target, &base, kind, &sparse),
+        Mode::Overlay => allocate_overlay_worktree(repo, branch_arg, &target, &base, kind),
+        Mode::GitCheckout => allocate_git_worktree(repo, branch_arg, &target, &base, kind, &sparse),
     };
     // Registration can fail after another process creates the branch. Git can
     // also leave a branch behind on a partial failure; existence alone cannot
@@ -223,8 +219,8 @@ pub(crate) fn check_creation_args(args: &WorktreeAdd) -> Result<()> {
     validate_sparse(&args.sparse).map(drop)
 }
 
-pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: PopulateMode) -> Result<()> {
-    if !sparse.is_empty() && mode == PopulateMode::Overlay {
+pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: Mode) -> Result<()> {
+    if !sparse.is_empty() && mode == Mode::Overlay {
         bail!(
             "--sparse is not supported by the fuse-overlayfs backend: the lower \
              layer is the whole baseline, so nothing is saved by narrowing the \
@@ -254,19 +250,19 @@ pub(crate) fn select_populate_mode(
     repo: &RepoContext,
     target_parent: &Path,
     require_cow: bool,
-) -> Result<PopulateMode> {
+) -> Result<Mode> {
     if let Ok(forced) = std::env::var("SIMGIT_POPULATE") {
         return match forced.to_lowercase().as_str() {
             "reflink" | "cow" | "cow-clone" => {
                 if cow::clone_supported(&repo.common_git_dir, target_parent)? {
-                    Ok(PopulateMode::CowClone)
+                    Ok(Mode::CowClone)
                 } else {
                     bail!("SIMGIT_POPULATE=reflink but reflink cloning is unsupported here")
                 }
             }
             "overlay" => {
                 if overlay::supported() {
-                    Ok(PopulateMode::Overlay)
+                    Ok(Mode::Overlay)
                 } else {
                     bail!("SIMGIT_POPULATE=overlay but fuse-overlayfs is not installed")
                 }
@@ -275,7 +271,7 @@ pub(crate) fn select_populate_mode(
                 if require_cow {
                     bail!("SIMGIT_POPULATE=checkout conflicts with --require-cow");
                 }
-                Ok(PopulateMode::GitCheckout)
+                Ok(Mode::GitCheckout)
             }
             other => bail!("unknown SIMGIT_POPULATE={other} (use reflink, overlay, or checkout)"),
         };
@@ -284,13 +280,13 @@ pub(crate) fn select_populate_mode(
     // A directory no probe can be written in has no CoW to offer; only
     // `doctor` tells that apart from "unsupported".
     if cow::clone_supported(&repo.common_git_dir, target_parent).unwrap_or(false) {
-        Ok(PopulateMode::CowClone)
+        Ok(Mode::CowClone)
     } else if overlay::supported() {
-        Ok(PopulateMode::Overlay)
+        Ok(Mode::Overlay)
     } else if require_cow {
         Err(Refused::new(repo, Refusal::CowUnavailable).into())
     } else {
-        Ok(PopulateMode::GitCheckout)
+        Ok(Mode::GitCheckout)
     }
 }
 

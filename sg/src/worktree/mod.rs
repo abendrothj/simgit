@@ -107,7 +107,7 @@ pub(super) struct Superproject {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PopulateMode {
+pub(super) enum Mode {
     /// Per-file reflink clone (APFS `clonefile`, Linux reflink).
     CowClone,
     /// `fuse-overlayfs` mount — CoW on any Linux filesystem (incl. ext4).
@@ -116,7 +116,7 @@ pub(super) enum PopulateMode {
     GitCheckout,
 }
 
-impl PopulateMode {
+impl Mode {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::CowClone => "cow-clone",

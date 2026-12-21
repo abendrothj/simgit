@@ -5,7 +5,7 @@ use super::maintenance::registered_worktree;
 use super::repo::{
     absolute_path, canonical_path, discover_repo, git_failure, git_output_at, git_output_common,
 };
-use super::{overlay, PopulateMode, RepoContext};
+use super::{overlay, Mode, RepoContext};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -345,7 +345,7 @@ pub(crate) fn mark_ephemeral(worktree: &Path) -> Result<()> {
 /// Record how a worktree was populated, so `list` can answer the question the
 /// whole tool exists for — is this checkout actually sharing disk? — long
 /// after the creating command printed it.
-pub(super) fn mark_mode(worktree: &Path, mode: PopulateMode) -> Result<()> {
+pub(super) fn mark_mode(worktree: &Path, mode: Mode) -> Result<()> {
     let admin = worktree_admin_dir(worktree)?;
     fs::write(admin.join("simgit-mode"), mode.label()).context("write mode marker")?;
     Ok(())
@@ -390,7 +390,7 @@ fn listed(repo: &RepoContext, admins: &HashMap<PathBuf, PathBuf>, worktree: &Pat
         };
     };
     let mode = if overlay::read_state(&admin).is_some() {
-        Some(PopulateMode::Overlay.label().to_owned())
+        Some(Mode::Overlay.label().to_owned())
     } else {
         fs::read_to_string(admin.join("simgit-mode"))
             .ok()
