@@ -98,9 +98,8 @@ simgit hook claude-code --requires <version> [--discard-dirty]
 
 Adapts a Claude Code hook to simgit's worktrees: it reads one hook payload on
 stdin and acts on its `hook_event_name`. `claude-code` is the only provider.
-The Claude Code plugin runs it, in Codex too; see [Claude Code](agent-integration.md#claude-code)
-and [Codex](agent-integration.md#codex) for install, behaviour and limits. Do
-not run it by hand.
+The Claude Code plugin runs it; see [Claude Code](agent-integration.md#claude-code)
+for install, behaviour and limits. Do not run it by hand.
 
 - `--requires <version>` exits 1 with one stderr line when the running simgit
   is older than the `X.Y.Z` given. A newer one is accepted. The check runs
@@ -726,7 +725,6 @@ simgit/
 │   │                               discovery, CoW, overlay
 │   └── src/cli/                    the command line over it
 ├── tests/              CoW scaling benchmarks + overlay integration test
-├── skills/             first-party `simgit-worktrees` agent skill
 ├── packaging/          Homebrew formula (prebuilt-binary install)
 ├── install.sh          checksummed installer for pinned release binaries
 └── docs/               reference, agent integration, benchmark methodology

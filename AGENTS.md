@@ -192,7 +192,6 @@ update the ones that state the changed fact, in the same change:
   detail that `docs/reference.md` owns.
 - `docs/agent-integration.md` — the allocator/provider contract for harness
   integrators, including the JSON field tables they depend on.
-- `skills/simgit-worktrees/SKILL.md` — the model-facing version of that policy.
 
 Restating one fact in several of these is how they drift. Prefer a link to a
 second copy.
@@ -223,14 +222,24 @@ second copy.
   disk budget.
 - Pass the returned `cleanup_token` unchanged to safe removal or cleanup. Never
   add `--discard-dirty` or `--delete-unmerged` without explicit user or
-  operator authority; preserve work when safe cleanup refuses it.
-- Recover a crashed agent before reuse or cleanup: confirm the child process is
-  gone, clear the stranded `run` or allocation lock with `simgit unlock
+  operator authority; preserve work when safe cleanup refuses it. For a dirty
+  worktree, offer `simgit remove --commit -m <message>`, which commits the
+  leftovers to its branch before removing it; ask first, since it writes a
+  commit.
+- Removal reclaims only what is inside the worktree, so keep build output
+  (`target/`, `node_modules`, virtualenvs) inside it. Remove a persistent
+  worktree, such as one kept for a pull request's review, once its branch
+  merges or closes. Delete a merged generated branch with `--delete-branch`
+  while the token still resolves, or `agent/<uuid>` branches pile up.
+- Recover a crashed agent before reuse or cleanup: confirm the child process,
+  and every process left in its process group, is gone, then clear the stranded `run` or allocation lock with `simgit unlock
   <path>`, then reuse or safely remove the workspace. `simgit unlock` succeeds
   on a target that is not locked or no longer exists, refuses a lock set with
   `git worktree lock`, and `simgit remove` on an already-absent
   target succeeds and reports `already_absent: true`, so retried cleanup is
   safe.
+- Installing or upgrading simgit (`simgit update`, `brew upgrade`) needs the
+  user's approval; `simgit update --check` only reports.
 - Agents commit normally and integrate their branches through normal Git
   merges. simgit supplies isolated worktrees, not a replacement merge or
   coordination protocol.

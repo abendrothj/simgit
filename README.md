@@ -3,7 +3,6 @@
 [![crates.io](https://img.shields.io/crates/v/simgit-cli.svg)](https://crates.io/crates/simgit-cli)
 [![CI](https://github.com/abendrothj/simgit/actions/workflows/ci.yml/badge.svg)](https://github.com/abendrothj/simgit/actions/workflows/ci.yml)
 [![license](https://img.shields.io/crates/l/simgit-cli.svg)](LICENSE)
-[![skills.sh](https://skills.sh/b/abendrothj/simgit)](https://skills.sh/abendrothj/simgit)
 
 **Running a handful of coding agents on one repository means a handful of full
 copies of it on disk. simgit removes the copies and keeps the isolation.**
@@ -116,13 +115,11 @@ To update, run the command for how you installed: `brew upgrade simgit`,
 installed by `install.sh`. simgit names the right one, once a day at most,
 when a newer release is out. Releases are signed: `simgit update` and
 `install.sh` check the signature, and you can too
-([details](docs/reference.md#release-signatures)). Updating the binary leaves
-the agent skill as it was:
-[keep it current](docs/agent-integration.md#installation-and-skill-discovery).
+([details](docs/reference.md#release-signatures)).
 
 Pinned-tag installs with the checksum-verified `install.sh`, approval gating,
 and version pinning are operator and agent policy:
-[docs/agent-integration.md](docs/agent-integration.md#installation-and-skill-discovery).
+[docs/agent-integration.md](docs/agent-integration.md#installation).
 
 ## Commands
 
@@ -145,7 +142,7 @@ flag accepted before or after the command; `run` and `hook` reject it, because
 | `simgit hook claude-code --requires <v>` | Store Claude Code's worktrees with simgit. Run by the Claude Code plugin, not by hand; rejects `--json`. |
 | `simgit update` | Install the latest signed release over a release binary; for Homebrew and cargo installs, name their command instead. `--check` only reports. |
 
-To use simgit as Claude Code's worktree storage, install the plugin: see [Claude Code](docs/agent-integration.md#claude-code). The same plugin brings the skill to Codex: see [Codex](docs/agent-integration.md#codex).
+To use simgit as Claude Code's worktree storage, install the plugin: see [Claude Code](docs/agent-integration.md#claude-code).
 
 There is no `--force`: the two operations that can destroy work name what they
 destroy, and `--delete-unmerged` requires `--delete-branch`/`--delete-branches`
@@ -304,13 +301,6 @@ the returned `cleanup_token` for safe removal, and mark disposable automation
 A Rust harness can link simgit as a library instead: see
 [Linking simgit as a library](docs/agent-integration.md#linking-simgit-as-a-library).
 
-Agents that use the skills CLI can install the bundled skill directly, with the
-user's approval:
-
-```bash
-npx skills add abendrothj/simgit --skill simgit-worktrees
-```
-
 ## Documentation
 
 - [docs/reference.md](docs/reference.md) — the detailed semantics: removal and
@@ -318,8 +308,6 @@ npx skills add abendrothj/simgit --skill simgit-worktrees
   locks, JSON fields, GC, and baselines.
 - [docs/agent-integration.md](docs/agent-integration.md) — canonical agent
   policy, the allocator/provider contract, installation policy, crash recovery.
-- [skills/simgit-worktrees/SKILL.md](skills/simgit-worktrees/SKILL.md) — the
-  model-facing version of that policy.
 - [docs/scaling_benchmark.md](docs/scaling_benchmark.md) — benchmark method.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [TESTING.md](TESTING.md) — building,
   gates, and the test layout.

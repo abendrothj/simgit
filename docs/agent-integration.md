@@ -35,14 +35,24 @@ Paste the following block verbatim into `AGENTS.md`:
   disk budget.
 - Pass the returned `cleanup_token` unchanged to safe removal or cleanup. Never
   add `--discard-dirty` or `--delete-unmerged` without explicit user or
-  operator authority; preserve work when safe cleanup refuses it.
-- Recover a crashed agent before reuse or cleanup: confirm the child process is
-  gone, clear the stranded `run` or allocation lock with `simgit unlock
+  operator authority; preserve work when safe cleanup refuses it. For a dirty
+  worktree, offer `simgit remove --commit -m <message>`, which commits the
+  leftovers to its branch before removing it; ask first, since it writes a
+  commit.
+- Removal reclaims only what is inside the worktree, so keep build output
+  (`target/`, `node_modules`, virtualenvs) inside it. Remove a persistent
+  worktree, such as one kept for a pull request's review, once its branch
+  merges or closes. Delete a merged generated branch with `--delete-branch`
+  while the token still resolves, or `agent/<uuid>` branches pile up.
+- Recover a crashed agent before reuse or cleanup: confirm the child process,
+  and every process left in its process group, is gone, then clear the stranded `run` or allocation lock with `simgit unlock
   <path>`, then reuse or safely remove the workspace. `simgit unlock` succeeds
   on a target that is not locked or no longer exists, refuses a lock set with
   `git worktree lock`, and `simgit remove` on an already-absent
   target succeeds and reports `already_absent: true`, so retried cleanup is
   safe.
+- Installing or upgrading simgit (`simgit update`, `brew upgrade`) needs the
+  user's approval; `simgit update --check` only reports.
 - Agents commit normally and integrate their branches through normal Git
   merges. simgit supplies isolated worktrees, not a replacement merge or
   coordination protocol.
@@ -52,11 +62,11 @@ Paste the following block verbatim into `AGENTS.md`:
 include or copy that exact same block and link back to this canonical document,
 rather than maintaining divergent prose or a tool-specific variation.
 
-## Installation and skill discovery
+## Installation
 
 Installation is an operator action, not a preflight side effect. Obtain the
-user's approval before installing a user-level binary, modifying shell startup
-or `PATH` configuration, or copying a skill into the user's home directory.
+user's approval before installing or upgrading a user-level binary, or
+modifying shell startup or `PATH` configuration.
 On macOS, prefer Homebrew when it can supply the approved release: it uses a
 versioned release asset with a pinned SHA-256 digest. Pin the
 approved version instead of silently following the latest release. Never
@@ -105,67 +115,6 @@ supported way to install from a release.
 Verify the selected executable afterwards with `simgit doctor --json`, which
 runs with or without a repository.
 
-This repository's skill is `skills/simgit-worktrees/SKILL.md`. After receiving
-approval, install it from a simgit source checkout by copying the whole skill
-directory into the skill root recognized by the user's harness, without
-overwriting an existing copy. A typical cross-agent installation is:
-
-```sh
-test ! -e "$HOME/.agents/skills/simgit-worktrees" ||
-  { echo "skill already installed; refusing to overwrite" >&2; exit 1; }
-mkdir -p "$HOME/.agents/skills"
-cp -R skills/simgit-worktrees "$HOME/.agents/skills/"
-```
-
-Harnesses that use the skills CLI can install the same directory straight from
-this repository, again only after approval. The CLI discovers every skill under
-`skills/`, so list before installing and name the skill explicitly:
-
-```sh
-npx skills add abendrothj/simgit --list
-npx skills add abendrothj/simgit --skill simgit-worktrees
-
-# Non-interactive, user-level install for a specific agent:
-npx skills add abendrothj/simgit --skill simgit-worktrees -g -a claude-code -y
-
-# Or run it once without installing anything:
-npx skills use abendrothj/simgit@simgit-worktrees
-```
-
-Installing this way sends the skill name to the skills.sh leaderboard as
-anonymous telemetry; `DISABLE_TELEMETRY=1` opts out.
-
-Installed skills never update themselves. The skills CLI installs the skill as
-it stands on this repository's default branch, not at a release tag, and a
-manual copy is whatever the source checkout held.
-A binary upgrade therefore does not update the skill, and a skill update can
-describe a newer simgit than the one installed. The skill names the version it
-describes and has the agent compare it with `doctor --json`'s `version`; keep
-them in step after each simgit upgrade, again with the user's approval:
-
-```sh
-# Installed with the skills CLI: reinstalls any skill whose folder changed upstream.
-npx skills update simgit-worktrees -g
-
-# Installed by copying: the snippet above refuses to overwrite, so replace it explicitly.
-rm -rf "$HOME/.agents/skills/simgit-worktrees"
-cp -R skills/simgit-worktrees "$HOME/.agents/skills/"
-```
-
-`npx skills use abendrothj/simgit@simgit-worktrees` installs nothing and always
-reads the current default branch.
-
-Claude Code gets the skill from the [plugin](#claude-code) instead, which
-keeps it in step with the plugin's release; do not also install it under
-`$HOME/.claude/skills`. Follow other harnesses' documented skill root if it
-differs. Do not make a user-level change without approval.
-
-A skill teaches an agent how to use a tool; it cannot replace an allocator or
-provider hook. A capable harness must run preflight, allocate the worktree,
-launch the model in it, and perform cleanup itself. When that provider exists,
-the model must work inside the supplied directory and must not invoke simgit to
-orchestrate its own infrastructure.
-
 ## Allocator/provider contract
 
 Every command used below writes its JSON result as a single object on stdout
@@ -209,7 +158,9 @@ colliding command name:
    top-level `"version": "<semver>"` containing a valid semantic version.
    Reject malformed output, a missing or different identity, or a missing or
    invalid version. The alias must report the same simgit identity; selecting a
-   binary merely named `simgit` or `sg` is not sufficient.
+   binary merely named `simgit` or `sg` is not sufficient. Refuse a version
+   older than the one whose behaviour the provider relies on, as the Claude
+   Code plugin does with `hook --requires`.
 5. Only then, run `doctor --json` again from the source repository the
    allocation will serve, and validate the repository diagnostics below.
 
@@ -340,8 +291,11 @@ that relaunches stable-named jobs must choose one of four procedures:
 - Attach a fresh worktree: `simgit add --json --attach <branch> --ephemeral
   --path "$ALLOCATED_PATH"` checks the existing branch out at its current commit
   and returns the usual allocation record. It refuses a branch that is already
-  checked out, so the record's `cleanup_token` always names a worktree this
-  allocation created. This is also how to work on a branch the provider did not
+  checked out, naming the worktree that holds it, so the record's
+  `cleanup_token` always names a worktree this allocation created. Two
+  allocations for one branch never both proceed: the second fails at once
+  saying another process is already creating a worktree for it, so wait for
+  the first and use its worktree. This is also how to work on a branch the provider did not
   create, such as an open pull request's: update the local branch first with
   `git fetch origin <branch>:<branch>`, which only fast-forwards. Removing the
   worktree keeps the branch; pass `--delete-branch` only for a branch the
@@ -441,6 +395,14 @@ A detached worktree (`add --detach`) whose commits no ref reaches is refused by
 Keep the commits with `git -C <path> branch <name>` first; see
 [removal](reference.md#removal-and-unlock-semantics).
 
+Removal reclaims only what is inside the worktree. Copy-on-write shares the
+source tree, but build output and caches are written per worktree and are
+usually most of its disk use; a build pointed at a directory elsewhere, such
+as a per-job `CARGO_TARGET_DIR`, outlives the worktree and is the job's to
+delete. A worktree allocated without `--ephemeral`, such as one attached to a
+pull request's branch for its review, is never reaped by `gc`; remove it when
+the branch merges or closes.
+
 Do not use `gc --older-than 0s` as a follow-up to one job: GC selects *every*
 clean, unlocked ephemeral worktree in the repository, including a different
 provider's newly allocated job before its worker starts. Use the recorded
@@ -506,7 +468,13 @@ recovery sequence is:
    needs to find the lock file itself; where locks live is in
    [Run locks and recovery](reference.md#run-locks-and-recovery).
 3. If `unlock` refuses, the recorded owner is still running and the error names
-   its PID. There is no override flag: stop that process, then unlock again. A
+   its PID. There is no override flag: stop that process, then unlock again.
+   Two cases make that PID answer when `ps` shows nothing useful: a killed
+   launcher its parent has not reaped yet is a zombie (state `Z`), and a
+   process the launcher spawned can outlive it in its process group. Stop the
+   group's survivors (`pkill -g <pid>`, after listing them with
+   `ps -eo pid,pgid,stat,command`), let the parent reap the launcher, and
+   unlock again. A
    lock set with `git worktree lock` is not simgit's: `unlock` refuses it, and a
    provider leaves it alone.
 4. Then either reuse the workspace — relaunch into the same absolute `path`,
@@ -616,12 +584,6 @@ caches plugins by version, so the plugin's version is simgit's. Worktrees
 Claude Code created before the plugin (branches `worktree-<name>`) are refused
 by its remove hook; remove them with `git worktree remove` or `simgit remove`.
 
-The plugin also brings the `simgit-worktrees` skill, listed as
-`simgit:simgit-worktrees`. It updates with the plugin, not with the binary:
-after `brew upgrade simgit`, run `claude plugin update simgit@simgit` and
-restart Claude Code. Delete any copy under `~/.claude/skills`, or Claude Code
-loads both, and that copy does not update with the plugin.
-
 With the plugin active the harness allocates and removes worktrees, so the
 agent must not run simgit for its own infrastructure. Behaviour, observed with
 Claude Code 2.1.319 (CLI and desktop app):
@@ -674,31 +636,6 @@ from native is that no commit is deleted that no other ref reaches.
 - Branch claim files under `.git/simgit/claims/branches/` accumulate, one per
   branch ever allocated; a stop of a subagent that had no worktree creates
   none. They are empty and are not cleaned up.
-
-## Codex
-
-Everything in this section was observed with Codex CLI 0.166. Codex reads
-Claude Code's plugin format and speaks its hook protocol, so the same plugin
-serves both:
-
-```sh
-brew install abendrothj/tap/simgit
-codex plugin marketplace add abendrothj/simgit
-codex plugin add simgit@simgit
-```
-
-The plugin brings the `simgit-worktrees` skill and the `SessionStart` and
-`SubagentStop` hooks; Codex ignores the Claude Code-only `WorktreeCreate` and
-`WorktreeRemove`. Codex runs plugin hooks only after you trust them with
-`/hooks`; the skill works without them.
-
-Codex has no hook that replaces worktree creation, so in Codex the agent
-allocates its own worktrees through the skill (`simgit add --json --ephemeral`)
-and releases them with the returned `cleanup_token`; idle, clean ephemeral
-leftovers can be reaped with [`simgit gc`](reference.md#gc).
-`SubagentStop` removes nothing there, because Codex subagents never get
-`simgit/agent-*` worktrees. Whether Codex shows the version-check message to
-you or only to the model has not been checked.
 
 ## For agent guard tools
 

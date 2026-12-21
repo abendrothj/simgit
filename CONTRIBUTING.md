@@ -32,8 +32,7 @@ simgit/
 │   │                              output, `launch.rs` (run), `hook.rs` (Claude Code adapter)
 │   ├── src/cli/update/            `simgit update`, release verification, the update notice
 │   └── tests/                     CLI workflow, installer, and `claude_code_hook.rs` tests
-├── skills/           `simgit-worktrees` agent skill
-├── .claude-plugin/   Claude Code and Codex plugin manifest and marketplace entry
+├── .claude-plugin/   Claude Code plugin manifest and marketplace entry
 ├── integrations/     `claude-code/hooks.json`, the hooks the plugin registers
 ├── tests/            CoW scaling benchmarks + reflink/overlay integration (Linux)
 ├── packaging/        Homebrew formula
@@ -113,8 +112,8 @@ section and Git history.)
 5. Keep commits focused — one concept per commit
 6. User-facing changes must be reflected in the docs that state the changed
    fact: `docs/reference.md` for command semantics, `README.md` for the
-   surface and value proposition, and `docs/agent-integration.md` plus
-   `skills/simgit-worktrees/SKILL.md` for the agent-facing contract
+   surface and value proposition, and `docs/agent-integration.md` for the
+   agent-facing contract
 
 ## Code style
 
@@ -138,9 +137,6 @@ old one, then switch the secret. Release builds set `SIMGIT_RELEASE_BUILD`,
 which is how `simgit update` tells a release binary from a source build.
 
 1. Bump `version` in the workspace `Cargo.toml`, `cargo build` to refresh the lockfile, commit.
-   If `skills/simgit-worktrees/SKILL.md` now relies on behavior new in this
-   release, raise the version its Preflight section names in the same commit:
-   the skill is installed from `main`, so agents read it before users upgrade.
    The Claude Code plugin ships from the same commit. Bump `version` in
    `.claude-plugin/plugin.json` every release (Claude Code caches plugins by
    version, and a test checks it equals the crate version). When the adapter's
