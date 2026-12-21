@@ -301,6 +301,9 @@ the agent with its working directory set to the returned absolute `path`, keep
 the returned `cleanup_token` for safe removal, and mark disposable automation
 `--ephemeral`.
 
+A Rust harness can link simgit as a library instead: see
+[Linking simgit as a library](docs/agent-integration.md#linking-simgit-as-a-library).
+
 Agents that use the skills CLI can install the bundled skill directly, with the
 user's approval:
 

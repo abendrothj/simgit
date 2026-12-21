@@ -528,6 +528,45 @@ and the provider holds no allocation record for it; report the path to the opera
 authority `remove --discard-dirty` still requires even though it loses nothing
 here.
 
+## Linking simgit as a library
+
+A Rust harness can link simgit instead of running the executable. The crate
+`simgit-cli` is also the library `simgit`; with `default-features = false` it
+has typed results and none of the command line, terminal or self-update code.
+Its documentation is the crate's front page (`sg/src/lib.rs`). It is the code
+the executable runs, so this document's policy holds unchanged: allocate
+outside the source repository, never discard work without the operator's
+authority, and keep what safe cleanup refuses.
+
+| Command line | Library |
+|---|---|
+| `doctor --json` identity preflight | none: the linked code is simgit |
+| `add --json --ephemeral --path <path>` | `Repo::add`, with `AddOptions::ephemeral` and `path` |
+| `--attach <branch>`, `--detach` | `Checkout::Attach`, `Checkout::Detached` |
+| `--require-cow` | `AddOptions::require_cow` |
+| `path`, `cleanup_token`, `branch`, `mode` | `Added::path`, `branch`, `mode` |
+| the inside-repository warning on stderr | `Added::warnings` |
+| `remove "$cleanup_token"` | `Repo::remove(&Target::Path(path), &RemoveOptions::default())` |
+| `already_absent: true` | `Removed::already_absent` |
+| `--commit -m <message>` | `RemoveOptions::commit` |
+| `--delete-branch`, with `--delete-unmerged` | `BranchDeletion::Merged`, `BranchDeletion::Unmerged` |
+| `--discard-dirty` | `RemoveOptions::discard_dirty` |
+| a refusal's stderr line | `Error::refusal()`, a typed `Refusal` |
+
+`Repo::remove_if_unchanged(path, origin)` is the [Claude Code](#claude-code)
+hook's cleanup of a finished subagent, for any worktree. It removes the
+worktree, and with `BranchOrigin::Created(branch)` that branch, only when the
+worktree is clean, unlocked and still on that branch, and the branch holds no
+commit another ref does not reach. Otherwise it keeps both and `Kept` says
+why; it never discards. Record `Added::branch` with the allocation, so cleanup
+still works after the harness restarts.
+
+The library's own contract (absolute paths, the environment it reads, threads,
+the two destructive options) is in its crate documentation. Listing worktrees,
+`unlock`, `doctor`, `run`'s workspaces, `gc`, `prune` and `repair` are not in
+the library yet, so [recovery](#6-recover-a-crashed-agent) still needs the
+executable's `unlock`.
+
 ## Claude Code
 
 The simgit plugin makes Claude Code store every worktree it creates with

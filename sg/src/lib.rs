@@ -1,60 +1,80 @@
 //! # simgit — native copy-on-write Git worktrees
 //!
-//! A command-line tool for native copy-on-write Git worktrees. `simgit add`
-//! creates real linked worktrees whose unchanged extents share an immutable
-//! baseline via filesystem CoW (APFS `clonefile` / Linux reflink), falling
-//! back to an ordinary `git checkout` when the filesystem can't clone.
+//! Real linked Git worktrees whose unchanged files share an immutable baseline
+//! through filesystem copy-on-write (APFS `clonefile`, Linux reflink), with an
+//! ordinary checkout when the filesystem cannot clone. No daemon and no
+//! server: Git owns the refs, the filesystem owns the data.
 //!
-//! It has no daemon and no server: Git owns the refs, the filesystem owns the
-//! data. Agents work in separate Git worktrees in parallel and integrate through
-//! normal Git merges.
+//! This crate is the library under the `simgit` command line, whose layer is
+//! the `cli` module behind the default `cli` feature. To link the library
+//! alone:
 //!
-//! The canonical binary is `simgit`; `sg` is installed as an alias and accepts
-//! exactly the same arguments.
-//!
-//! ## Commands
-//!
-//! - `simgit doctor` — report identity, repository, filesystem, populate mode,
-//!   default worktree root, Git worktree support, stale registrations, and the
-//!   baseline cache (`--json` for machine-readable output). Outside a Git
-//!   worktree it still succeeds, reporting the repository-dependent fields as
-//!   null
-//! - `simgit add [branch]` — create a CoW linked worktree. Omitting the branch
-//!   generates a unique `agent/<uuid>` branch; `--attach` checks out an
-//!   existing branch instead; `--detach` creates a detached
-//!   worktree and no ref at all (`--ephemeral` marks it for automatic `gc`,
-//!   `--json` reports `path`/`worktree`/`cleanup_token` and `branch`, which is
-//!   null when detached)
-//! - `simgit list` — list worktrees
-//! - `simgit remove <branch|path>` — remove a worktree (optionally committing
-//!   first); removing a target that is already gone succeeds
-//! - `simgit run [branch] -- <command>` — create, reuse, or pick a workspace
-//!   and launch any command inside it
-//! - `simgit unlock [branch|path]` — clear simgit's own `run` or
-//!   allocation lock left behind by a killed process, unless the process holding
-//!   it is still alive; a lock set with `git worktree lock` is refused
-//! - `simgit hook claude-code --requires X.Y.Z` — handle one Claude Code hook
-//!   payload read from stdin, refusing to run on an older simgit
-//! - `simgit gc` — reap idle/ephemeral worktrees and optionally branches
-//! - `simgit repair` — remount interrupted Linux overlay worktrees
-//! - `simgit prune` — prune stale worktree registrations and cached baselines
-//!   unused for seven days or whose commit nothing reaches, never one an
-//!   allocation is using
-//!
-//! `--json` is a global flag: it is accepted before or after the command name.
-//! `run` and `hook` reject it. `docs/reference.md` has the full semantics.
-//!
-//! ## Example
-//!
-//! ```bash
-//! # Create a linked worktree on a generated agent branch and cd into it
-//! cd "$(simgit add --json --ephemeral | jq -r .path)"
-//!
-//! git add <files>
-//! git commit -m "feature work"
-//!
-//! simgit remove --commit   # commit and remove
+//! ```toml
+//! [dependencies]
+//! simgit-cli = { version = "0.6", default-features = false }
 //! ```
+//!
+//! One disposable worktree for one job:
+//!
+//! ```no_run
+//! use simgit::{AddOptions, BranchOrigin, Checkout, NewBranch, Outcome, Repo};
+//! use std::path::{Path, PathBuf};
+//!
+//! # fn main() -> simgit::Result<()> {
+//! let repo = Repo::discover(Path::new("/src/project"))?;
+//! let mut options = AddOptions::new(Checkout::New(NewBranch::Generated));
+//! options.path = Some(PathBuf::from("/work/project-job-1"));
+//! options.ephemeral = true;
+//! let added = repo.add(&options)?;
+//! // Run the job with its working directory at `added.path`.
+//! let origin = match added.branch {
+//!     Some(branch) => BranchOrigin::Created(branch),
+//!     None => BranchOrigin::Existing,
+//! };
+//! if let Outcome::Kept(why) = repo.remove_if_unchanged(&added.path, origin)? {
+//!     eprintln!("kept {}: {why:?}", added.path.display());
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## Operations
+//!
+//! - [`Repo::discover`] finds the repository containing a directory.
+//! - [`Repo::add`] creates a worktree on a new, existing or no branch.
+//! - [`Repo::remove`] removes one, optionally committing first and deleting
+//!   its branch; a target already gone is a result, not an error.
+//! - [`Repo::remove_if_unchanged`] removes one, and the branch the caller
+//!   created, only when that loses nothing; otherwise it says why it kept them.
+//!
+//! Listing, unlocking, `doctor`, `run`'s workspaces, `gc`, `prune` and
+//! `repair` are still command-line only.
+//!
+//! ## Errors
+//!
+//! Every operation returns [`Error`]. [`Error::refusal`] is `Some` when simgit
+//! declined in order to protect work or state, as a typed [`Refusal`] whose
+//! message states the fact and names no flag; the fix in your own terms is
+//! yours to word. Without a refusal it is a failure (`git`, I/O), its message
+//! the chain of what failed.
+//!
+//! ## Contract
+//!
+//! - Pass absolute paths: `add`, `remove` and `remove_if_unchanged` refuse
+//!   relative ones. No operation changes the current directory, prints, or
+//!   exits. The current directory is read only to resolve a relative
+//!   `SIMGIT_WORKTREE_ROOT`, or a relative directory given to `discover`.
+//! - These environment variables are read: `SIMGIT_POPULATE`,
+//!   `SIMGIT_WORKTREE_ROOT`, `SIMGIT_REQUIRE_REFLINK`, Git's own configuration
+//!   lookup, and `PATH` for `fuse-overlayfs`.
+//! - [`Repo`] is `Send + Sync`. Concurrent operations are serialized by file
+//!   locks held per open file, so two threads conflict exactly as two
+//!   processes do. A child process forked while another thread holds one keeps
+//!   it until it execs: a [`Refusal::ClaimHeld`] in that window passes on retry.
+//! - Exactly two options destroy work Git cannot give back:
+//!   [`RemoveOptions::discard_dirty`] and [`BranchDeletion::Unmerged`].
+//! - Public types are `#[non_exhaustive]`: new fields and variants are not
+//!   breaking changes.
 
 #[cfg(feature = "cli")]
 pub mod cli;
