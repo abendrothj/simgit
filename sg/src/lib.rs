@@ -60,6 +60,8 @@
 pub mod cli;
 mod worktree;
 
+pub use worktree::{Error, LockHolder, Refusal};
+
 #[cfg(feature = "cli")]
 pub use cli::run_cli;
 

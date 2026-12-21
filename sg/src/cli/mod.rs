@@ -4,10 +4,11 @@
 mod args;
 mod hook;
 mod launch;
+mod render;
 pub mod update;
 
-use anyhow::Result;
 use clap::{Parser, Subcommand};
+use render::Wording;
 
 /// simgit — native copy-on-write Git worktrees.
 #[derive(Parser)]
@@ -95,21 +96,22 @@ fn one_line(diagnostic: &str) -> String {
 pub fn run_cli() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{}", format_error(&error));
+        Err(diagnostic) => {
+            eprintln!("{diagnostic}");
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 /// `Error: <message>`, then the causes under `Caused by:`, as anyhow's debug
-/// output lays them out, without the backtrace it would add.
-fn format_error(error: &anyhow::Error) -> String {
-    let mut text = format!("Error: {error}");
-    let mut causes = error.chain().skip(1).enumerate().peekable();
+/// output lays them out, without the backtrace it would add. `links` is the
+/// error's chain, worded by `render::links`.
+fn format_error(links: &[String]) -> String {
+    let mut text = format!("Error: {}", links[0]);
+    let mut causes = links.iter().skip(1).enumerate().peekable();
     if causes.peek().is_some() {
         text.push_str("\n\nCaused by:");
-        let numbered = error.chain().count() > 2;
+        let numbered = links.len() > 2;
         for (index, cause) in causes {
             if numbered {
                 text.push_str(&format!("\n{index:>5}: {cause}"));
@@ -121,10 +123,12 @@ fn format_error(error: &anyhow::Error) -> String {
     text
 }
 
-fn run() -> Result<()> {
+/// Runs the command; a failure comes back as the diagnostic to print.
+fn run() -> std::result::Result<(), String> {
     restore_default_sigpipe();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    hook::check_requires_before_parsing(&arguments)?;
+    hook::check_requires_before_parsing(&arguments)
+        .map_err(|error| format_error(&render::links(&error, Wording::Cli)))?;
     let cli = Cli::try_parse().unwrap_or_else(|error| {
         // Clap prints usage and hints on several lines. In JSON mode, and for
         // a hook, which the harness shows the person, a failed invocation has
@@ -144,7 +148,8 @@ fn run() -> Result<()> {
     });
     let json = cli.json;
     // The harness shows a failed hook's stderr to the person: one line, too.
-    let one_line_errors = json || matches!(cli.command, Commands::Hook(_));
+    let is_hook = matches!(cli.command, Commands::Hook(_));
+    let one_line_errors = json || is_hook;
     // A program reads what `run` and `hook` print, and `update` reports itself.
     let quiet = matches!(
         cli.command,
@@ -166,9 +171,15 @@ fn run() -> Result<()> {
     if result.is_ok() {
         update::notice::after_command(json, quiet);
     }
-    if one_line_errors {
-        result.map_err(|error| anyhow::anyhow!(one_line(&format!("{error:#}"))))
-    } else {
-        result
-    }
+    let wording = match is_hook {
+        true => Wording::Hook,
+        false => Wording::Cli,
+    };
+    result.map_err(|error| {
+        let links = render::links(&error, wording);
+        match one_line_errors {
+            true => one_line(&links.join(": ")),
+            false => format_error(&links),
+        }
+    })
 }

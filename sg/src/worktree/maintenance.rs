@@ -12,7 +12,7 @@ use super::repo::{
     canonical_path, discover_repo, git_common_command, git_failure, git_output_common,
     output_retrying_half_written_registration,
 };
-use super::{cow, emit, overlay, Caller, RepoContext};
+use super::{cow, emit, overlay, RepoContext};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::collections::HashSet;
@@ -463,7 +463,7 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
             reaped.push(entry.path);
             continue;
         }
-        match teardown_worktree(repo, &entry.path, args.discard_dirty, Caller::Cli) {
+        match teardown_worktree(repo, &entry.path, args.discard_dirty) {
             Ok(()) => {
                 if args.delete_branches && entry.branch.is_some() {
                     reaped_branches.push(short.to_owned());

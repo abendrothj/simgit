@@ -1,0 +1,274 @@
+//! Errors. A refusal is a decision simgit made to protect work or state, and
+//! carries the facts a caller needs to word its own way forward; its message
+//! states the fact and names no simgit flag or command. Anything else (a `git`
+//! failure, an I/O error) is an error without a refusal.
+
+use super::{shell_quote, RepoContext};
+use std::fmt;
+use std::path::PathBuf;
+
+/// An error from a simgit operation.
+pub struct Error(anyhow::Error);
+
+impl Error {
+    /// The refusal behind this error, if simgit refused rather than failed.
+    pub fn refusal(&self) -> Option<&Refusal> {
+        refusal_of(&self.0)
+    }
+}
+
+/// The refusal anywhere in `error`'s chain: context may wrap it.
+pub(crate) fn refusal_of(error: &anyhow::Error) -> Option<&Refusal> {
+    refused_of(error).map(|refused| &refused.refusal)
+}
+
+/// `refusal_of` with what travels with the refusal inside simgit.
+pub(crate) fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
+    error.chain().find_map(|cause| cause.downcast_ref())
+}
+
+/// A refusal as it travels inside simgit, with what the CLI layer needs to
+/// word the way forward and a library caller already knows: the repository
+/// and the operation that refused.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) refusal: Refusal,
+    pub(crate) main_checkout: PathBuf,
+    pub(crate) step: Option<Step>,
+}
+
+impl Refused {
+    pub(crate) fn new(repo: &RepoContext, refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            main_checkout: repo.main_worktree.clone(),
+            step: None,
+        }
+    }
+
+    pub(crate) fn at(self, step: Step) -> Self {
+        Self {
+            step: Some(step),
+            ..self
+        }
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.refusal.fmt(f)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The operation that refused, where the way forward differs between them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    /// Removing a worktree.
+    Remove,
+    /// Recreating a worktree deleted by hand, to work in it again.
+    Reattach,
+    /// Handing out an existing worktree to work in.
+    Reuse,
+}
+
+/// Who holds a worktree's lock.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LockHolder {
+    /// Git's own lock (`git worktree lock`), with the reason it was given.
+    Git { reason: Option<String> },
+    /// A simgit process: `pid` is `None` for a lock written before simgit
+    /// recorded one, and `alive` whether that process still runs.
+    Simgit { pid: Option<i32>, alive: bool },
+}
+
+/// A decision simgit made to protect work or state.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The worktree has uncommitted changes; `branch` is the one it is on.
+    Dirty {
+        path: PathBuf,
+        branch: Option<String>,
+    },
+    /// The worktree was never populated, as after an allocation killed part-way.
+    Unfinished { path: PathBuf },
+    /// The worktree is locked; `unfinished` when it was also never populated.
+    Locked {
+        path: PathBuf,
+        holder: LockHolder,
+        unfinished: bool,
+    },
+    /// The worktree's lock is there but cannot be read.
+    LockUnreadable { lock: PathBuf, error: String },
+    /// The registration of an overlay worktree holds submodule repositories or
+    /// refs of its own.
+    RegistrationHoldsWork { path: PathBuf },
+    /// The worktree was deleted by hand, but its registration (`admin`) still
+    /// holds work: staged changes, an operation in progress, submodule
+    /// repositories or refs.
+    DeletedRegistrationHoldsWork {
+        path: PathBuf,
+        admin: PathBuf,
+        branch: Option<String>,
+    },
+    /// The worktree is detached at `head`, which no branch or tag reaches;
+    /// `gitfile` when the worktree's own `.git` file is still there. Without
+    /// it, the commit is kept from `main_checkout`.
+    UnreachedCommits {
+        path: PathBuf,
+        head: Option<String>,
+        gitfile: bool,
+        main_checkout: PathBuf,
+    },
+    /// Committing the detached worktree's changes would make a commit no
+    /// branch reaches.
+    DetachedCommit { path: PathBuf },
+    /// The sparse checkout of a worktree deleted by hand cannot be read back:
+    /// not cone mode, or (`quoted`) a directory name Git quotes.
+    SparseUnreadable { path: PathBuf, quoted: bool },
+}
+
+impl std::error::Error for Refusal {}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Dirty { path, .. } => {
+                write!(f, "worktree has uncommitted changes: {}", path.display())
+            }
+            Refusal::Unfinished { path, .. } => write!(
+                f,
+                "{} was never populated: Git has no index for it, as after an allocation \
+                 killed part-way",
+                path.display()
+            ),
+            Refusal::Locked { path, holder, .. } => match holder {
+                LockHolder::Git { reason } => write!(
+                    f,
+                    "worktree is locked by Git{}: {}\nrelease it with: git worktree unlock {}",
+                    reason
+                        .as_deref()
+                        .map(|reason| format!(" (reason: {reason})"))
+                        .unwrap_or_default(),
+                    path.display(),
+                    shell_quote(path)
+                ),
+                LockHolder::Simgit {
+                    pid: Some(pid),
+                    alive: false,
+                } => write!(
+                    f,
+                    "worktree is locked by a simgit process that is no longer running \
+                     (pid {pid}): {}",
+                    path.display()
+                ),
+                LockHolder::Simgit { .. } => write!(
+                    f,
+                    "worktree is locked (a command may be running): {}",
+                    path.display()
+                ),
+            },
+            Refusal::LockUnreadable { lock, error } => write!(
+                f,
+                "worktree is locked, but its lock {} cannot be read: {error}\n\
+                 Git cannot read or clear it either; if nothing holds it, remove it with: rm {}",
+                lock.display(),
+                lock.display()
+            ),
+            Refusal::RegistrationHoldsWork { path, .. } => write!(
+                f,
+                "the registration of {} holds submodule repositories or refs of its own",
+                path.display()
+            ),
+            Refusal::DeletedRegistrationHoldsWork { path, admin, .. } => {
+                write!(f, "{}", deleted_registration_holds_work(path, admin))
+            }
+            Refusal::UnreachedCommits {
+                path,
+                head,
+                gitfile,
+                main_checkout,
+                ..
+            } => write!(
+                f,
+                "{}",
+                unreached_head(path, head.as_deref(), *gitfile, main_checkout)
+            ),
+            Refusal::DetachedCommit { path } => write!(
+                f,
+                "{} is detached, so committing its changes would make a commit no branch \
+                 reaches\nkeep the work by creating a branch with `git -C {} switch -c <name>` \
+                 first",
+                path.display(),
+                shell_quote(path)
+            ),
+            Refusal::SparseUnreadable { path, quoted, .. } => write!(
+                f,
+                "cannot read the sparse checkout of {}: {}",
+                path.display(),
+                match quoted {
+                    true => "a directory name is quoted",
+                    false => "its sparse checkout is not in cone mode",
+                }
+            ),
+        }
+    }
+}
+
+/// What a deleted worktree's registration still holds, and the `git` commands
+/// that show it; the way to discard it is the caller's to add.
+fn deleted_registration_holds_work(path: &std::path::Path, admin: &std::path::Path) -> String {
+    let quoted = shell_quote(admin);
+    format!(
+        "{} was deleted, but its registration {admin} still holds staged changes, a merge, \
+         rebase, cherry-pick or revert in progress, submodule repositories (`modules/`) \
+         or refs of its own (`refs/worktree`, `refs/bisect`, `refs/rewritten`)\n\
+         inspect what is staged with `git --git-dir={quoted} diff --cached --stat`, \
+         its refs with `git --git-dir={quoted} for-each-ref refs/worktree/ refs/bisect/ \
+         refs/rewritten/`, and its submodule repositories under {admin}/modules",
+        path.display(),
+        admin = admin.display(),
+    )
+}
+
+/// The refusal of a detached worktree at a commit nothing reaches, with the
+/// `git` command that keeps the commit; the step after it is the caller's.
+/// Without its gitfile, git run in the worktree walks up to another
+/// repository, so the commit is then named from the main checkout.
+fn unreached_head(
+    path: &std::path::Path,
+    head: Option<&str>,
+    gitfile: bool,
+    main_checkout: &std::path::Path,
+) -> String {
+    let keep = match gitfile {
+        true => format!("git -C {} branch <name>", shell_quote(path)),
+        false => format!(
+            "git -C {} branch <name> {}",
+            shell_quote(main_checkout),
+            head.unwrap_or_default()
+        ),
+    };
+    format!(
+        "{} is detached at a commit no branch or tag reaches; removing it would \
+         lose that work. Keep it with `{keep}`",
+        path.display()
+    )
+}

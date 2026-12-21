@@ -1,5 +1,6 @@
 //! Command launch and workspace selection, independent of the chosen agent.
 
+use super::render::{links, Wording};
 use crate::worktree::add::{
     check_creation_args, create_worktree, refuse_occupied, refuse_sparse_overlay,
     select_populate_mode, CreatedWorktree,
@@ -17,7 +18,7 @@ use crate::worktree::repo::{
     canonical_path, discover_repo, git_failure, git_output_common, nearest_existing_directory,
     working_tree_at,
 };
-use crate::worktree::{overlay, shell_quote, Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{overlay, shell_quote, RepoContext, Step, WorktreeAdd};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -126,7 +127,7 @@ pub(super) fn resolve_branch_worktree(
     let registered = list_worktrees(repo)?
         .into_iter()
         .find(|entry| entry.branch.as_deref() == Some(wanted.as_str()));
-    resolve_registered(repo, cwd, template, claim, registered, Caller::Cli)
+    resolve_registered(repo, cwd, template, claim, registered)
 }
 
 /// `resolve_branch_worktree` once the caller has read, under `claim`, the
@@ -138,7 +139,6 @@ pub(super) fn resolve_registered(
     template: WorktreeAdd,
     claim: BranchClaim,
     registered: Option<WorktreeEntry>,
-    caller: Caller,
 ) -> Result<Resolved> {
     let branch = template
         .branch
@@ -146,8 +146,7 @@ pub(super) fn resolve_registered(
         .context("branch is required to create a workspace")?;
     if let Some(entry) = &registered {
         if !entry.is_main && registration_gone(repo, &entry.path) {
-            return reattach(repo, cwd, entry, &template, Some(claim), caller)
-                .map(Resolved::Created);
+            return reattach(repo, cwd, entry, &template, Some(claim)).map(Resolved::Created);
         }
     }
     let existing = registered
@@ -177,7 +176,6 @@ fn reattach(
     entry: &WorktreeEntry,
     template: &WorktreeAdd,
     claim: Option<BranchClaim>,
-    caller: Caller,
 ) -> Result<CreatedWorktree> {
     let refused = || {
         format!(
@@ -188,8 +186,7 @@ fn reattach(
     // Its lifetime and cone go with the registration, so read them first;
     // `run --persistent` removes the marker again once the lock is taken.
     let (ephemeral, sparse) =
-        deleted_worktree_settings(repo, entry, template.sparse.is_empty(), caller)
-            .with_context(refused)?;
+        deleted_worktree_settings(repo, entry, template.sparse.is_empty()).with_context(refused)?;
     let args = WorktreeAdd {
         branch: entry
             .branch
@@ -224,7 +221,7 @@ fn reattach(
         &args.sparse,
         select_populate_mode(repo, &probe, args.require_cow)?,
     )?;
-    drop_deleted_registration(repo, entry, "then run again", caller).with_context(refused)?;
+    drop_deleted_registration(repo, entry, Step::Reattach).with_context(refused)?;
     // The marker and cone went with the registration and are not restored on a
     // failure here (restoring them would need the registration this just
     // dropped), so the error names them for the retry to pass again.
@@ -587,13 +584,12 @@ fn pick_worktree(
                             Some(name) => Some(BranchClaim::acquire(repo, name)?),
                             None => None,
                         };
-                        reattach(repo, cwd, entry, &template, claim, Caller::Cli)
-                            .map(Resolved::Created)
+                        reattach(repo, cwd, entry, &template, claim).map(Resolved::Created)
                     });
                 match chosen {
                     Ok(resolved) => return Ok((branch, resolved)),
                     Err(reason) => {
-                        eprintln!("{reason:#}");
+                        eprintln!("{}", links(&reason, Wording::Cli).join(": "));
                         eprintln!("Choose another workspace.");
                         continue;
                     }

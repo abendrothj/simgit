@@ -5,11 +5,12 @@
 //! same checkout by cloning an immutable cached baseline when the filesystem
 //! supports it.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 pub(crate) mod add;
 mod cow;
 mod doctor;
+pub(crate) mod error;
 pub(crate) mod fetch;
 mod index;
 pub(crate) mod locks;
@@ -23,6 +24,8 @@ pub(crate) mod test_support;
 
 pub use add::add;
 pub use doctor::doctor;
+pub(crate) use error::Step;
+pub use error::{Error, LockHolder, Refusal};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
@@ -123,63 +126,9 @@ impl PopulateMode {
     }
 }
 
-/// Who tears a worktree down, so that its refusals name a fix that caller's
-/// user can run: `remove` takes a flag, a hook's user a whole command.
-#[derive(Clone, Copy)]
-pub(super) enum Caller {
-    Cli,
-    Hook,
-}
-
-impl Caller {
-    /// Adding `flag` to the removal of `target`, in this caller's terms.
-    fn flag(self, repo: &RepoContext, target: &Path, flag: &str) -> String {
-        match self {
-            Caller::Cli => flag.to_owned(),
-            Caller::Hook => format!(
-                "`{}`",
-                simgit_anywhere(repo, &format!("remove {} {flag}", shell_quote(target)))
-            ),
-        }
-    }
-
-    /// How to recreate a deleted worktree whose sparse checkout cannot be read
-    /// back: the CLI names the cone to pass, a hook's user drops the registration.
-    fn sparse_recovery(self, repo: &RepoContext, target: &Path) -> String {
-        match self {
-            Caller::Cli => "pass --sparse with the directories to check out".to_owned(),
-            Caller::Hook => format!(
-                "drop its registration with `{}`, then create the worktree again",
-                simgit_anywhere(repo, &format!("remove {}", shell_quote(target)))
-            ),
-        }
-    }
-
-    /// The step after keeping a detached worktree's commit.
-    pub(crate) fn then_remove(self, repo: &RepoContext, target: &Path) -> String {
-        match self {
-            Caller::Cli => "then remove it".to_owned(),
-            Caller::Hook => format!(
-                "then remove it with `{}`",
-                simgit_anywhere(repo, &format!("remove {}", shell_quote(target)))
-            ),
-        }
-    }
-}
-
-/// `simgit <arguments>` as a command that works from any directory: simgit
-/// finds its repository from the one it runs in, and the hook's worktrees lie
-/// outside it.
-pub(super) fn simgit_anywhere(repo: &RepoContext, arguments: &str) -> String {
-    format!(
-        "cd {} && simgit {arguments}",
-        shell_quote(&repo.main_worktree)
-    )
-}
-
 /// `text` as one shell word, for a command a person pastes: bare when it has
 /// only characters no shell treats specially, else single-quoted.
-pub(super) fn shell_quote(text: impl AsRef<std::ffi::OsStr>) -> String {
+pub(crate) fn shell_quote(text: impl AsRef<std::ffi::OsStr>) -> String {
     let text = text.as_ref().to_string_lossy();
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
     if !text.is_empty() && text.chars().all(plain) {

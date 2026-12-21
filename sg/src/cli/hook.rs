@@ -12,7 +12,7 @@ use crate::worktree::repo::{
     canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
     safe_path_component,
 };
-use crate::worktree::{Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{RepoContext, Step, WorktreeAdd};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
 use std::io::Read;
@@ -227,7 +227,7 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
         ephemeral: false,
     };
     // One deleted by hand is created again at its path, as `run` does.
-    let path = match resolve_registered(&repo, &main, template, claim, registered, Caller::Hook)? {
+    let path = match resolve_registered(&repo, &main, template, claim, registered)? {
         Resolved::Existing(path) => {
             // An overlay whose mount is gone is not reattached: `simgit repair`
             // remounts it.
@@ -439,10 +439,9 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
     // registration holds, whatever `--discard-dirty` says.
     if registration_gone(&repo, &entry.path) {
         // There is no `run` to repeat here: name the removal that works by hand.
-        let then = Caller::Hook.then_remove(&repo, &entry.path);
-        drop_deleted_registration(&repo, &entry, &then, Caller::Hook)?;
+        drop_deleted_registration(&repo, &entry, Step::Remove)?;
     } else {
-        teardown_worktree(&repo, &entry.path, discard_dirty, Caller::Hook)?;
+        teardown_worktree(&repo, &entry.path, discard_dirty)?;
     }
     drop_branch_if_reached(&repo, &branch)?;
     Ok(())
@@ -463,7 +462,7 @@ fn on_subagent_stop(payload: &serde_json::Value) -> Result<()> {
 fn subagent_stop_note(error: &anyhow::Error) -> String {
     format!(
         "simgit: SubagentStop: {}",
-        super::one_line(&format!("{error:#}"))
+        super::one_line(&super::render::links(error, super::render::Wording::Hook).join(": "))
     )
 }
 
@@ -522,8 +521,7 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
     } else if registration_gone(&repo, &entry.path) {
         // Deleted by hand: drop its own registration, as WorktreeRemove does,
         // and no other; a refusal is reported like any other and keeps it.
-        let then = Caller::Hook.then_remove(&repo, &entry.path);
-        drop_deleted_registration(&repo, &entry, &then, Caller::Hook)?;
+        drop_deleted_registration(&repo, &entry, Step::Remove)?;
     } else {
         // An overlay worktree whose directory is not mounted: nothing to clean up.
         return Ok(());
@@ -532,7 +530,7 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         bail!("{branch} holds unpushed commits; keeping it");
     }
     if present {
-        teardown_worktree(&repo, &entry.path, false, Caller::Hook)?;
+        teardown_worktree(&repo, &entry.path, false)?;
     }
     drop_branch_if_reached(&repo, &branch)?;
     Ok(())

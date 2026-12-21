@@ -1,5 +1,6 @@
 //! `remove` and teardown, including registrations whose directory is gone.
 
+use super::error::{Refusal, Refused, Step};
 use super::locks::{ensure_unlocked, unfinished, unfinished_worktree, RegistryLock, WorktreeLock};
 use super::maintenance::delete_local_branch;
 use super::registry::{
@@ -11,7 +12,7 @@ use super::repo::{
     git_output_common, git_path_output, run_command, run_git_at,
     run_retrying_half_written_registration,
 };
-use super::{emit, overlay, shell_quote, Caller, RepoContext, WorktreeRemove};
+use super::{emit, overlay, RepoContext, WorktreeRemove};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::ffi::OsStr;
@@ -24,24 +25,22 @@ pub(crate) fn teardown_worktree(
     repo: &RepoContext,
     target: &Path,
     discard_dirty: bool,
-    caller: Caller,
 ) -> Result<()> {
     let lock = ensure_unlocked(repo, target)?;
     // Every caller is covered, and a commit landing after the caller's own
     // check cannot turn a dirty worktree into a clean one that dangles it.
-    refuse_unreached_head(repo, target, caller)?;
-    let discard = caller.flag(repo, target, "--discard-dirty");
+    refuse_unreached_head(repo, target)?;
     // An unpopulated worktree shows every file as deleted: never offer to
     // commit that.
     let dirty_refusal = || match unfinished(&lock) {
-        true => unfinished_worktree(target, &discard),
-        false => uncommitted_changes(repo, target, caller),
+        true => unfinished_worktree(repo, target, Step::Remove),
+        false => uncommitted_changes(repo, target),
     };
     if registration_gone(repo, target) {
         // Deleted by hand: only this registration is left to drop.
         {
             let _registry = RegistryLock::exclusive(repo)?;
-            drop_gone_registration(repo, target, discard_dirty, &discard)?;
+            drop_gone_registration(repo, target, discard_dirty, None, Step::Remove)?;
         }
         prune_empty_worktree_dirs(repo, target);
         return Ok(());
@@ -59,18 +58,17 @@ pub(crate) fn teardown_worktree(
         // Dropping the registration below would refuse this only after the
         // files are gone.
         if !discard_dirty && registration_holds_uncommitted(repo, target)? {
-            bail!(
-                "the registration of {} holds submodule repositories or refs of its own; \
-                 keep them, or discard them with {discard}",
-                target.display()
-            );
+            let refusal = Refusal::RegistrationHoldsWork {
+                path: target.to_path_buf(),
+            };
+            return Err(Refused::new(repo, refusal).into());
         }
         overlay::unmount(target)?;
         remove_dir_if_present(target)?;
         remove_dir_if_present(&state.overlay_dir)?;
         lock.release()?;
         let _registry = RegistryLock::exclusive(repo)?;
-        drop_gone_registration(repo, target, discard_dirty, &discard)
+        drop_gone_registration(repo, target, discard_dirty, None, Step::Remove)
     } else if discard_dirty {
         remove_worktree_force(repo, target)
     } else {
@@ -84,51 +82,31 @@ pub(crate) fn teardown_worktree(
     result
 }
 
-/// The refusal of a worktree with uncommitted changes, naming what keeps them.
-fn uncommitted_changes(repo: &RepoContext, target: &Path, caller: Caller) -> anyhow::Error {
+/// The refusal of a worktree with uncommitted changes, naming its branch.
+fn uncommitted_changes(repo: &RepoContext, target: &Path) -> anyhow::Error {
     let branch = list_worktrees(repo)
         .ok()
         .and_then(|entries| entries.into_iter().find(|entry| entry.path == target))
         .and_then(|entry| entry.branch)
         .or_else(|| overlay::branch(repo, target));
-    let keep = match branch {
-        Some(_) => format!(
-            "keep the work with {}",
-            caller.flag(repo, target, "--commit")
-        ),
-        None => keep_detached_changes(repo, target, caller),
+    let refusal = Refusal::Dirty {
+        path: target.to_path_buf(),
+        branch,
     };
-    anyhow::anyhow!(
-        "worktree has uncommitted changes: {}\n{keep}, or discard it with {}",
-        target.display(),
-        caller.flag(repo, target, "--discard-dirty")
-    )
-}
-
-/// How to keep a detached worktree's changes: `--commit` alone would make a
-/// commit no ref reaches, which removal then refuses to drop.
-fn keep_detached_changes(repo: &RepoContext, target: &Path, caller: Caller) -> String {
-    let commit = match caller {
-        Caller::Cli => "`--commit`".to_owned(),
-        Caller::Hook => caller.flag(repo, target, "--commit"),
-    };
-    format!(
-        "keep the work by creating a branch with `git -C {} switch -c <name>`, \
-         then removing the worktree with {commit}",
-        shell_quote(target)
-    )
+    Refused::new(repo, refusal).into()
 }
 
 /// Drop the registration of a worktree whose directory is gone, and only that
 /// one; the caller holds the exclusive registry lock. The directory is checked
 /// again last, since Git would delete one that reappeared if it is clean. Git
-/// refuses a registration that was locked meanwhile. A refusal names `discard`
-/// as the way to discard what the registration holds.
+/// refuses a registration that was locked meanwhile. A refusal of what the
+/// registration holds names `branch` and `step` for the way to discard it.
 fn drop_gone_registration(
     repo: &RepoContext,
     target: &Path,
     discard_dirty: bool,
-    discard: &str,
+    branch: Option<String>,
+    step: Step,
 ) -> Result<()> {
     let holds = !discard_dirty
         && registration_holds_uncommitted(repo, target).with_context(|| {
@@ -138,19 +116,12 @@ fn drop_gone_registration(
             )
         })?;
     if holds {
-        let admin = overlay::admin_dir(repo, target).unwrap_or_default();
-        bail!(
-            "{} was deleted, but its registration {admin} still holds staged changes, a merge, \
-             rebase, cherry-pick or revert in progress, submodule repositories (`modules/`) \
-             or refs of its own (`refs/worktree`, `refs/bisect`, `refs/rewritten`)\n\
-             inspect what is staged with `git --git-dir={quoted} diff --cached --stat`, \
-             its refs with `git --git-dir={quoted} for-each-ref refs/worktree/ refs/bisect/ \
-             refs/rewritten/`, and its submodule repositories under {admin}/modules; \
-             or discard all of it with {discard}",
-            target.display(),
-            admin = admin.display(),
-            quoted = shell_quote(&admin),
-        );
+        let refusal = Refusal::DeletedRegistrationHoldsWork {
+            path: target.to_path_buf(),
+            admin: overlay::admin_dir(repo, target).unwrap_or_default(),
+            branch,
+        };
+        return Err(Refused::new(repo, refusal).at(step).into());
     }
     if !matches!(target.try_exists(), Ok(false)) {
         bail!(
@@ -165,29 +136,23 @@ fn drop_gone_registration(
 
 /// Drop the registration of a worktree deleted by hand, so that it can be
 /// allocated again, with `remove`'s refusals of whatever that would lose: a
-/// lock, a detached HEAD no ref reaches, or work the registration holds. Each
-/// refusal names its recovery; `then` is the caller's step after keeping a
-/// detached commit.
+/// lock, a detached HEAD no ref reaches, or work the registration holds, each
+/// refused for `step`: the removal of the worktree, or recreating it.
 pub(crate) fn drop_deleted_registration(
     repo: &RepoContext,
     entry: &WorktreeEntry,
-    then: &str,
-    caller: Caller,
+    step: Step,
 ) -> Result<()> {
     ensure_unlocked(repo, &entry.path)?;
     if entry.branch.is_none() {
-        refuse_unreached_entry(repo, entry, then)?;
+        refuse_unreached_entry(repo, entry, step)?;
     }
-    let spec = match &entry.branch {
-        Some(reference) => short_branch(reference).to_owned(),
-        None => shell_quote(&entry.path),
-    };
+    let branch = entry
+        .branch
+        .as_deref()
+        .map(|reference| short_branch(reference).to_owned());
     let _registry = RegistryLock::exclusive(repo)?;
-    let discard = match caller {
-        Caller::Cli => format!("`simgit remove {spec} --discard-dirty`"),
-        Caller::Hook => caller.flag(repo, &entry.path, "--discard-dirty"),
-    };
-    drop_gone_registration(repo, &entry.path, false, &discard)
+    drop_gone_registration(repo, &entry.path, false, branch, step)
 }
 
 /// What a deleted worktree's registration records that reattaching keeps:
@@ -197,7 +162,6 @@ pub(crate) fn deleted_worktree_settings(
     repo: &RepoContext,
     entry: &WorktreeEntry,
     sparse: bool,
-    caller: Caller,
 ) -> Result<(bool, Vec<String>)> {
     let target = &entry.path;
     let admin = overlay::admin_dir(repo, target)
@@ -224,12 +188,15 @@ pub(crate) fn deleted_worktree_settings(
     if !set("core.sparsecheckout") {
         return Ok((ephemeral, Vec::new()));
     }
+    let refused = |quoted| {
+        let refusal = Refusal::SparseUnreadable {
+            path: target.to_path_buf(),
+            quoted,
+        };
+        Refused::new(repo, refusal)
+    };
     if !set("core.sparsecheckoutcone") {
-        bail!(
-            "{}: its sparse checkout is not in cone mode, so --sparse cannot recreate it; {}",
-            unreadable(),
-            caller.sparse_recovery(repo, target)
-        );
+        return Err(refused(false).into());
     }
     let list = git_at_admin(repo, &admin, &["sparse-checkout", "list"])?;
     if !list.status.success() {
@@ -242,11 +209,7 @@ pub(crate) fn deleted_worktree_settings(
         .collect();
     // Git quotes a name it cannot print plainly; never guess at its unquoting.
     if directories.iter().any(|dir| dir.starts_with('"')) {
-        bail!(
-            "{}: a directory name is quoted; {}",
-            unreadable(),
-            caller.sparse_recovery(repo, target)
-        );
+        return Err(refused(true).into());
     }
     Ok((ephemeral, directories))
 }
@@ -429,7 +392,7 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
     let lock = ensure_unlocked(&repo, &target)?;
     // Committing an unpopulated worktree would record every file as deleted.
     if args.commit && !gone && unfinished(&lock) {
-        return Err(unfinished_worktree(&target, "--discard-dirty"));
+        return Err(unfinished_worktree(&repo, &target, Step::Remove));
     }
     let branch = entry
         .and_then(|entry| entry.branch)
@@ -444,15 +407,11 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
     }
     // Before --commit makes a commit; teardown rechecks in case a commit lands
     // between here and there.
-    refuse_unreached_head(&repo, &target, Caller::Cli)?;
+    refuse_unreached_head(&repo, &target)?;
     // A detached worktree's commit would be reached by no ref, so teardown
     // would refuse it, after the commit, on every retry.
     if args.commit && !gone && branch.is_none() && worktree_dirty(&target)? {
-        bail!(
-            "{} is detached, so --commit would make a commit no branch reaches\n{}",
-            target.display(),
-            keep_detached_changes(&repo, &target, Caller::Cli)
-        );
+        return Err(Refused::new(&repo, Refusal::DetachedCommit { path: target }).into());
     }
     // A commit that succeeded is never rolled back when a later step fails: it
     // is the work the caller asked to keep, and an "atomic" remove that
@@ -478,7 +437,7 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
         }
     }
 
-    teardown_worktree(&repo, &target, args.discard_dirty, Caller::Cli)
+    teardown_worktree(&repo, &target, args.discard_dirty)
         .map_err(|error| annotate_commit_kept(error, commit.as_deref(), branch.as_deref()))?;
 
     let mut branch_deleted = false;
@@ -624,7 +583,7 @@ fn annotate_commit_kept(
 /// Refuse to tear down a detached worktree whose HEAD commit no ref reaches.
 /// The HEAD comes from the registry, never from the worktree's own gitfile: a
 /// missing gitfile makes git walk up and measure the main checkout instead.
-fn refuse_unreached_head(repo: &RepoContext, target: &Path, caller: Caller) -> Result<()> {
+fn refuse_unreached_head(repo: &RepoContext, target: &Path) -> Result<()> {
     // Read this one registration's HEAD rather than listing every worktree:
     // gc runs this once per worktree it reaps.
     let admin = overlay::admin_dir(repo, target)
@@ -644,12 +603,12 @@ fn refuse_unreached_head(repo: &RepoContext, target: &Path, caller: Caller) -> R
         branch: None,
         is_main: false,
     };
-    refuse_unreached_entry(repo, &entry, &caller.then_remove(repo, target))
+    refuse_unreached_entry(repo, &entry, Step::Remove)
 }
 
 /// `refuse_unreached_head` for a detached `entry` already read from the
-/// registry; `then` is the step that follows keeping the commit.
-fn refuse_unreached_entry(repo: &RepoContext, entry: &WorktreeEntry, then: &str) -> Result<()> {
+/// registry, refused for `step`.
+fn refuse_unreached_entry(repo: &RepoContext, entry: &WorktreeEntry, step: Step) -> Result<()> {
     let target = &entry.path;
     let head = entry.head.as_deref();
     let unreached = head_unreached(repo, head).with_context(|| {
@@ -659,22 +618,13 @@ fn refuse_unreached_entry(repo: &RepoContext, entry: &WorktreeEntry, then: &str)
         )
     })?;
     if unreached {
-        // Without its gitfile, git run there walks up to another repository,
-        // so name the commit from the main checkout instead.
-        let keep = if matches!(target.join(".git").try_exists(), Ok(true)) {
-            format!("git -C {} branch <name>", shell_quote(target))
-        } else {
-            format!(
-                "git -C {} branch <name> {}",
-                shell_quote(&repo.main_worktree),
-                head.unwrap_or_default()
-            )
+        let refusal = Refusal::UnreachedCommits {
+            path: target.clone(),
+            head: head.map(str::to_owned),
+            gitfile: matches!(target.join(".git").try_exists(), Ok(true)),
+            main_checkout: repo.main_worktree.clone(),
         };
-        bail!(
-            "{} is detached at a commit no branch or tag reaches; removing it would \
-             lose that work. Keep it with `{keep}`, {then}",
-            target.display()
-        );
+        return Err(Refused::new(repo, refusal).at(step).into());
     }
     Ok(())
 }
@@ -714,11 +664,37 @@ pub(super) fn remove_worktree_force(repo: &RepoContext, target: &Path) -> Result
 mod tests {
     use super::*;
     use crate::worktree::add::WorktreeKind;
+    use crate::worktree::error::{refusal_of, refused_of, Refusal, Step};
     use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
     use crate::worktree::test_support::{add_git_worktree, resolve_commit_at, Fixture};
-    use crate::worktree::{Caller, WorktreeRemove};
+    use crate::worktree::WorktreeRemove;
     use anyhow::Result;
     use std::fs;
+
+    /// Teardown refuses uncommitted work as a typed refusal naming the branch,
+    /// so a library caller can word its own way forward.
+    #[test]
+    fn teardown_refuses_uncommitted_work_as_a_typed_refusal() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let base = resolve_commit(&repo, "HEAD")?;
+        let target = fixture.root.join("dirty");
+        add_git_worktree(&repo, "dirty", &target, &base, WorktreeKind::NewBranch, &[])?;
+        fs::write(target.join("work.txt"), "unsaved")?;
+        let error = teardown_worktree(&repo, &target, false).unwrap_err();
+        assert!(
+            matches!(
+                refusal_of(&error),
+                Some(Refusal::Dirty { path, branch: Some(branch) })
+                    if *path == target && branch == "refs/heads/dirty"
+            ),
+            "{error:?}"
+        );
+        let refused = refused_of(&error).expect("a refusal");
+        assert_eq!(refused.main_checkout, repo.main_worktree);
+        assert!(target.join("work.txt").is_file());
+        Ok(())
+    }
 
     /// Finishing an interrupted teardown is only safe because the residue is
     /// empty. A directory with files in it is somebody's data, whatever its name.
@@ -757,8 +733,7 @@ mod tests {
         let base = resolve_commit(&repo, "HEAD")?;
         let detached = fixture.root.join("detached");
         add_git_worktree(&repo, "", &detached, &base, WorktreeKind::Detached, &[])?;
-        teardown_worktree(&repo, &detached, false, Caller::Cli)
-            .expect("a fresh detached worktree is reached");
+        teardown_worktree(&repo, &detached, false).expect("a fresh detached worktree is reached");
 
         add_git_worktree(&repo, "", &detached, &base, WorktreeKind::Detached, &[])?;
         fs::write(detached.join("agent.txt"), "result")?;
@@ -767,9 +742,17 @@ mod tests {
         let head = resolve_commit_at(&detached)?;
 
         for discard_dirty in [false, true] {
-            let error =
-                teardown_worktree(&repo, &detached, discard_dirty, Caller::Cli).unwrap_err();
+            let error = teardown_worktree(&repo, &detached, discard_dirty).unwrap_err();
             assert!(format!("{error:#}").contains("branch <name>"), "{error:#}");
+            assert!(
+                matches!(
+                    refusal_of(&error),
+                    Some(Refusal::UnreachedCommits { path, head: Some(at), gitfile: true, .. })
+                        if *path == detached && *at == head
+                ),
+                "{error:?}"
+            );
+            assert_eq!(refused_of(&error).and_then(|r| r.step), Some(Step::Remove));
         }
         assert!(detached.is_dir());
         assert_eq!(resolve_commit_at(&detached)?, head);

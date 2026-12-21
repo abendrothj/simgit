@@ -12,9 +12,7 @@ use super::repo::{
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
     resolve_commit, run_command, run_git_at, utf8_path,
 };
-use super::{
-    cow, emit, index, overlay, shell_quote, Caller, PopulateMode, RepoContext, WorktreeAdd,
-};
+use super::{cow, emit, index, overlay, shell_quote, PopulateMode, RepoContext, WorktreeAdd};
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::fs;
@@ -168,7 +166,7 @@ pub(crate) fn create_worktree(
             let mut error = error.context("mark worktree ephemeral");
             // Teardown refuses a locked worktree.
             let teardown = release_allocation_lock(repo, &target)
-                .and_then(|()| teardown_worktree(repo, &target, true, Caller::Cli));
+                .and_then(|()| teardown_worktree(repo, &target, true));
             if let Err(teardown) = teardown {
                 return Err(error.context(format!(
                     "cleanup after ephemeral marker failure: {teardown:#}"
@@ -383,10 +381,10 @@ pub(crate) fn release_allocation_lock(repo: &RepoContext, target: &Path) -> Resu
     // registry lock, which made each allocation wait on all the others.
     (|| {
         let path = worktree_lock_path(repo, target)?;
-        match read_lock(&path)? {
+        match read_lock(repo, &path)? {
             None => Ok(()),
             Some(read) if read.contents.trim_end() == allocation_lock_reason() => {
-                remove_read_lock(&path, &read, &target.display().to_string())
+                remove_read_lock(repo, &path, &read, &target.display().to_string())
             }
             // Cleared by hand and locked again since: that lock is not ours.
             Some(_) => bail!("{} is now locked by something else", target.display()),

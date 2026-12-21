@@ -473,7 +473,6 @@ mod tests {
     use crate::worktree::remove::teardown_worktree;
     use crate::worktree::repo::{canonical_path, discover_repo, resolve_commit};
     use crate::worktree::test_support::{add_git_worktree, Fixture};
-    use crate::worktree::Caller;
     use anyhow::Result;
     use std::fs;
 
@@ -544,7 +543,7 @@ mod tests {
             _ => panic!("a registered worktree must resolve as found"),
         }
 
-        teardown_worktree(&repo, &target, false, Caller::Cli)?;
+        teardown_worktree(&repo, &target, false)?;
         fs::create_dir_all(&target)?;
 
         match lookup_worktree_target(&repo, Some(&spec))? {
