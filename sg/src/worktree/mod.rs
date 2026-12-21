@@ -19,6 +19,7 @@ pub(crate) mod overlay;
 pub(crate) mod registry;
 pub(crate) mod remove;
 pub(crate) mod repo;
+pub(crate) mod reuse;
 #[cfg(test)]
 pub(crate) mod test_support;
 

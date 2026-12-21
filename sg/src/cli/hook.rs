@@ -1,6 +1,5 @@
 //! `simgit hook <provider>`: adapt an agent harness's hook payload to simgit.
 
-use super::launch::{resolve_registered, Resolved};
 use crate::worktree::add::release_allocation_lock;
 use crate::worktree::error::{Refusal, Refused};
 use crate::worktree::fetch::fetch_change;
@@ -14,6 +13,7 @@ use crate::worktree::repo::{
     canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
     safe_path_component,
 };
+use crate::worktree::reuse::{resolve_registered, Resolved};
 use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, Step, WorktreeAdd};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
