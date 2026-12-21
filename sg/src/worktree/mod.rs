@@ -25,7 +25,7 @@ pub(crate) mod test_support;
 pub use add::add;
 pub use doctor::doctor;
 pub(crate) use error::Step;
-pub use error::{Error, LockHolder, Refusal};
+pub use error::{Claim, Error, LockHolder, Refusal};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;

@@ -1,5 +1,6 @@
 //! `add`: allocating a worktree and populating it.
 
+use super::error::{Refusal, Refused};
 use super::locks::{
     allocation_lock_reason, read_lock, remove_read_lock, worktree_lock_path, BranchClaim,
     PathClaim, RegistryLock,
@@ -130,7 +131,7 @@ pub(crate) fn create_worktree(
     // the one checked out there.
     let _claim = PathClaim::acquire(repo, &target)?;
 
-    refuse_occupied(&target)?;
+    refuse_occupied(repo, &target)?;
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("create worktree parent {}", parent.display()))?;
@@ -236,9 +237,12 @@ pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: PopulateMode) -> Re
 /// Refuse a destination that holds something. An empty directory holds
 /// nothing to lose, and harnesses routinely pre-create one per job; anything
 /// else is someone's data.
-pub(crate) fn refuse_occupied(target: &Path) -> Result<()> {
+pub(crate) fn refuse_occupied(repo: &RepoContext, target: &Path) -> Result<()> {
     if target.exists() && !directory_is_empty(target) {
-        bail!("worktree path already exists: {}", target.display());
+        let refusal = Refusal::Occupied {
+            path: target.to_path_buf(),
+        };
+        return Err(Refused::new(repo, refusal).into());
     }
     Ok(())
 }
@@ -284,11 +288,7 @@ pub(crate) fn select_populate_mode(
     } else if overlay::supported() {
         Ok(PopulateMode::Overlay)
     } else if require_cow {
-        bail!(
-            "no CoW method available: reflink cloning is unsupported here and \
-             fuse-overlayfs is not installed. Omit --require-cow to use a normal \
-             Git checkout, or install fuse-overlayfs."
-        )
+        Err(Refused::new(repo, Refusal::CowUnavailable).into())
     } else {
         Ok(PopulateMode::GitCheckout)
     }
@@ -303,11 +303,10 @@ fn validate_new_branch(repo: &RepoContext, branch: &str) -> Result<()> {
     let exists = git_output_common(repo, ["show-ref", "--verify", "--quiet", &reference])?;
     match exists.status.code() {
         Some(1) => Ok(()),
-        Some(0) => bail!(
-            "branch '{branch}' already exists\n\
-             check it out with: simgit add --attach {branch}, \
-             or run a command in it with: simgit run {branch} -- <command>"
-        ),
+        Some(0) => {
+            let branch = branch.to_owned();
+            Err(Refused::new(repo, Refusal::BranchExists { branch }).into())
+        }
         _ => Err(git_failure("git show-ref --verify", &exists)),
     }
 }
@@ -320,20 +319,18 @@ fn validate_existing_branch(repo: &RepoContext, branch: &str) -> Result<()> {
     let exists = git_output_common(repo, ["show-ref", "--verify", "--quiet", &reference])?;
     match exists.status.code() {
         Some(0) => {}
-        Some(1) => bail!(
-            "branch '{branch}' does not exist\n\
-             create it with: simgit add {branch}"
-        ),
+        Some(1) => {
+            let branch = branch.to_owned();
+            return Err(Refused::new(repo, Refusal::BranchMissing { branch }).into());
+        }
         _ => return Err(git_failure("git show-ref --verify", &exists)),
     }
-    if let Some(path) = worktree_path_for_branch(repo, branch)?
+    if let Some(at) = worktree_path_for_branch(repo, branch)?
         .or_else(|| overlay::worktree_for_branch(repo, branch))
     {
-        bail!(
-            "branch '{branch}' is already checked out at {}\n\
-             run a command in it with: simgit run {branch} -- <command>",
-            path.display()
-        );
+        let branch = branch.to_owned();
+        let refusal = Refusal::BranchCheckedOut { branch, at };
+        return Err(Refused::new(repo, refusal).into());
     }
     Ok(())
 }
@@ -987,6 +984,54 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
+
+    #[test]
+    fn destination_and_branch_refusals_are_typed() -> Result<()> {
+        use crate::worktree::error::{refusal_of, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let refused = |result: Result<()>| {
+            let error = result.unwrap_err();
+            format!("{:?}", refusal_of(&error))
+        };
+
+        let occupied = fixture.root.join("occupied");
+        fs::create_dir_all(&occupied)?;
+        fs::write(occupied.join("work.txt"), "someone's")?;
+        assert_eq!(
+            refused(refuse_occupied(&repo, &occupied)),
+            format!("{:?}", Some(&Refusal::Occupied { path: occupied }))
+        );
+
+        let base = resolve_commit(&repo, "HEAD")?;
+        let at = fixture.root.join("taken");
+        add_git_worktree(&repo, "taken", &at, &base, WorktreeKind::NewBranch, &[])?;
+        let taken = || "taken".to_owned();
+        assert_eq!(
+            refused(validate_new_branch(&repo, "taken")),
+            format!("{:?}", Some(&Refusal::BranchExists { branch: taken() }))
+        );
+        assert_eq!(
+            refused(validate_existing_branch(&repo, "absent")),
+            format!(
+                "{:?}",
+                Some(&Refusal::BranchMissing {
+                    branch: "absent".to_owned()
+                })
+            )
+        );
+        assert_eq!(
+            refused(validate_existing_branch(&repo, "taken")),
+            format!(
+                "{:?}",
+                Some(&Refusal::BranchCheckedOut {
+                    branch: taken(),
+                    at: at.canonicalize()?
+                })
+            )
+        );
+        Ok(())
+    }
 
     #[test]
     fn worktree_paths_with_spaces_are_supported() -> Result<()> {

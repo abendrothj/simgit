@@ -98,6 +98,15 @@ pub enum LockHolder {
     Simgit { pid: Option<i32>, alive: bool },
 }
 
+/// What an allocation holds while it creates a worktree, so that a second one
+/// for the same path or branch fails at once.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Claim {
+    Path(PathBuf),
+    Branch(String),
+}
+
 /// A decision simgit made to protect work or state.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -143,6 +152,28 @@ pub enum Refusal {
     /// The sparse checkout of a worktree deleted by hand cannot be read back:
     /// not cone mode, or (`quoted`) a directory name Git quotes.
     SparseUnreadable { path: PathBuf, quoted: bool },
+    /// The destination holds something; an empty directory does not count.
+    Occupied { path: PathBuf },
+    /// A new branch was asked for, and it already exists.
+    BranchExists { branch: String },
+    /// An existing branch was asked for, and there is none.
+    BranchMissing { branch: String },
+    /// The branch is already checked out, `at` that worktree.
+    BranchCheckedOut { branch: String, at: PathBuf },
+    /// The main checkout is not a worktree simgit removes.
+    MainCheckout { path: PathBuf },
+    /// The worktree is detached, so it has no branch to delete.
+    Detached { path: PathBuf },
+    /// The directory is not a worktree of this repository, and is not empty.
+    NotAWorktree { path: PathBuf },
+    /// Deleting the branch would drop commits no other branch has.
+    Unmerged { branch: String },
+    /// The branch is `main` or `master`, which simgit never deletes.
+    PrimaryBranch { branch: String },
+    /// Another allocation is creating a worktree with this path or branch.
+    ClaimHeld { what: Claim },
+    /// Copy-on-write was required, and no method for it is available.
+    CowUnavailable,
 }
 
 impl std::error::Error for Refusal {}
@@ -227,6 +258,59 @@ impl fmt::Display for Refusal {
                     true => "a directory name is quoted",
                     false => "its sparse checkout is not in cone mode",
                 }
+            ),
+            Refusal::Occupied { path } => {
+                write!(f, "worktree path already exists: {}", path.display())
+            }
+            Refusal::BranchExists { branch } => write!(f, "branch '{branch}' already exists"),
+            Refusal::BranchMissing { branch } => write!(f, "branch '{branch}' does not exist"),
+            Refusal::BranchCheckedOut { branch, at } => write!(
+                f,
+                "branch '{branch}' is already checked out at {}",
+                at.display()
+            ),
+            Refusal::MainCheckout { path } => {
+                write!(f, "{} is the main checkout, not a worktree", path.display())
+            }
+            Refusal::Detached { path } => write!(
+                f,
+                "{} is detached, so it has no branch to delete",
+                path.display()
+            ),
+            Refusal::NotAWorktree { path } => write!(
+                f,
+                "{} is not a worktree of this repository, and it is not empty\n\
+                 simgit does not delete directories it does not manage; inspect it and \
+                 remove it yourself",
+                path.display()
+            ),
+            Refusal::Unmerged { branch } => write!(
+                f,
+                "branch '{branch}' is not fully merged: deleting it would drop commits\n\
+                 merge it first"
+            ),
+            Refusal::PrimaryBranch { branch } => {
+                write!(f, "refusing to delete primary branch '{branch}'")
+            }
+            Refusal::ClaimHeld {
+                what: Claim::Path(path),
+            } => write!(
+                f,
+                "another simgit is already creating a worktree at {}\n\
+                 wait for it to finish, or allocate a different path",
+                path.display()
+            ),
+            Refusal::ClaimHeld {
+                what: Claim::Branch(branch),
+            } => write!(
+                f,
+                "another simgit is already creating a worktree for branch '{branch}'\n\
+                 wait for it to finish, then work in that worktree"
+            ),
+            Refusal::CowUnavailable => write!(
+                f,
+                "no CoW method available: reflink cloning is unsupported here and \
+                 fuse-overlayfs is not installed"
             ),
         }
     }

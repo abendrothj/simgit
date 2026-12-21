@@ -165,6 +165,29 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
                 _ => format!("{refusal}; {recovery}"),
             }
         }
+        Refusal::BranchExists { branch } => format!(
+            "{refusal}\ncheck it out with: simgit add --attach {branch}, \
+             or run a command in it with: simgit run {branch} -- <command>"
+        ),
+        Refusal::BranchMissing { branch } => {
+            format!("{refusal}\ncreate it with: simgit add {branch}")
+        }
+        Refusal::BranchCheckedOut { branch, .. } => {
+            format!("{refusal}\nrun a command in it with: simgit run {branch} -- <command>")
+        }
+        Refusal::Unmerged { .. } => {
+            format!("{refusal}, or delete it with the work by adding --delete-unmerged")
+        }
+        Refusal::Detached { path } => {
+            format!(
+                "--delete-branch needs a branch: {} is detached",
+                path.display()
+            )
+        }
+        Refusal::CowUnavailable => format!(
+            "{refusal}. Omit --require-cow to use a normal Git checkout, \
+             or install fuse-overlayfs."
+        ),
         // States its fact and the `git` or shell command that helps, which
         // reads the same for everyone.
         _ => refusal.to_string(),
@@ -174,6 +197,7 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree::Claim;
     use std::path::PathBuf;
 
     // Each text is the one simgit printed before refusals were typed: the
@@ -415,5 +439,91 @@ mod tests {
             hook,
             format!("{fact}: a directory name is quoted; {hook_recovery}")
         );
+    }
+
+    #[test]
+    fn branch_refusals_name_the_simgit_command_for_the_branch() {
+        let branch = || "agent/x".to_owned();
+        let pinned = [
+            (
+                Refusal::BranchExists { branch: branch() },
+                "branch 'agent/x' already exists\n\
+                 check it out with: simgit add --attach agent/x, \
+                 or run a command in it with: simgit run agent/x -- <command>",
+            ),
+            (
+                Refusal::BranchMissing { branch: branch() },
+                "branch 'agent/x' does not exist\ncreate it with: simgit add agent/x",
+            ),
+            (
+                Refusal::BranchCheckedOut {
+                    branch: branch(),
+                    at: wt(),
+                },
+                "branch 'agent/x' is already checked out at /wt/a\n\
+                 run a command in it with: simgit run agent/x -- <command>",
+            ),
+            (
+                Refusal::Unmerged { branch: branch() },
+                "branch 'agent/x' is not fully merged: deleting it would drop commits\n\
+                 merge it first, or delete it with the work by adding --delete-unmerged",
+            ),
+            (
+                Refusal::PrimaryBranch {
+                    branch: "main".to_owned(),
+                },
+                "refusing to delete primary branch 'main'",
+            ),
+        ];
+        for (refusal, text) in pinned {
+            assert_eq!(both(refusal), (text.to_owned(), text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn target_refusals_keep_their_text() {
+        let pinned = [
+            (
+                Refusal::Occupied { path: wt() },
+                "worktree path already exists: /wt/a",
+            ),
+            (
+                Refusal::MainCheckout { path: wt() },
+                "/wt/a is the main checkout, not a worktree",
+            ),
+            (
+                Refusal::Detached { path: wt() },
+                "--delete-branch needs a branch: /wt/a is detached",
+            ),
+            (
+                Refusal::NotAWorktree { path: wt() },
+                "/wt/a is not a worktree of this repository, and it is not empty\n\
+                 simgit does not delete directories it does not manage; inspect it and \
+                 remove it yourself",
+            ),
+            (
+                Refusal::ClaimHeld {
+                    what: Claim::Path(wt()),
+                },
+                "another simgit is already creating a worktree at /wt/a\n\
+                 wait for it to finish, or allocate a different path",
+            ),
+            (
+                Refusal::ClaimHeld {
+                    what: Claim::Branch("agent/x".to_owned()),
+                },
+                "another simgit is already creating a worktree for branch 'agent/x'\n\
+                 wait for it to finish, then work in that worktree",
+            ),
+            (
+                Refusal::CowUnavailable,
+                "no CoW method available: reflink cloning is unsupported here and \
+                 fuse-overlayfs is not installed. Omit --require-cow to use a normal \
+                 Git checkout, or install fuse-overlayfs.",
+            ),
+        ];
+        for (refusal, text) in pinned {
+            assert_eq!(both(refusal), (text.to_owned(), text.to_owned()));
+        }
     }
 }

@@ -380,14 +380,15 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
         TargetLookup::Absent(spec) => return remove_absent(&repo, &spec, &args, json),
         // A directory that is no longer registered is not a worktree, however
         // much it looks like one: finishing that teardown is its own path.
-        TargetLookup::Stray(path) => return remove_stray(&path, &args, json),
+        TargetLookup::Stray(path) => return remove_stray(&repo, &path, &args, json),
     };
     let entry = entries.into_iter().find(|entry| entry.path == target);
     // Git cannot remove the main worktree, so refuse before --commit commits
     // the user's files in it and teardown then fails. First, so a main entry
     // with no lock to find (a bare repository) is still named as such.
     if entry.as_ref().is_some_and(|entry| entry.is_main) {
-        bail!("{} is the main checkout, not a worktree", target.display());
+        let refusal = Refusal::MainCheckout { path: target };
+        return Err(Refused::new(&repo, refusal).into());
     }
     let lock = ensure_unlocked(&repo, &target)?;
     // Committing an unpopulated worktree would record every file as deleted.
@@ -400,10 +401,8 @@ pub fn remove(args: WorktreeRemove, json: bool) -> Result<()> {
     // Fail before anything is torn down: a detached worktree has no branch to
     // delete, and silently reporting success would hide the mistake.
     if args.delete_branch && branch.is_none() {
-        bail!(
-            "--delete-branch needs a branch: {} is detached",
-            target.display()
-        );
+        let refusal = Refusal::Detached { path: target };
+        return Err(Refused::new(&repo, refusal).into());
     }
     // Before --commit makes a commit; teardown rechecks in case a commit lands
     // between here and there.
@@ -516,7 +515,7 @@ fn remove_absent(repo: &RepoContext, spec: &str, args: &WorktreeRemove, json: bo
 /// enough. What survives is an empty directory that is no longer a worktree,
 /// and a retried cleanup has to converge on it instead of asking Git about a
 /// checkout Git has already forgotten.
-fn remove_stray(path: &Path, args: &WorktreeRemove, json: bool) -> Result<()> {
+fn remove_stray(repo: &RepoContext, path: &Path, args: &WorktreeRemove, json: bool) -> Result<()> {
     if args.delete_branch {
         bail!(
             "cannot infer a branch from a path that is no longer a worktree; pass the branch name\n\
@@ -526,11 +525,10 @@ fn remove_stray(path: &Path, args: &WorktreeRemove, json: bool) -> Result<()> {
     }
     // Emptiness is the whole safety argument for deleting this at all.
     if !is_empty_dir(path)? {
-        bail!(
-            "{} is not a worktree of this repository, and it is not empty\n\
-             simgit does not delete directories it does not manage; inspect it and remove it yourself",
-            path.display()
-        );
+        let refusal = Refusal::NotAWorktree {
+            path: path.to_path_buf(),
+        };
+        return Err(Refused::new(repo, refusal).into());
     }
     // Best effort: whatever stopped Git from unlinking this directory stops
     // simgit too, and the worktree the caller asked about is gone either way.
@@ -666,7 +664,9 @@ mod tests {
     use crate::worktree::add::WorktreeKind;
     use crate::worktree::error::{refusal_of, refused_of, Refusal, Step};
     use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
-    use crate::worktree::test_support::{add_git_worktree, resolve_commit_at, Fixture};
+    use crate::worktree::test_support::{
+        add_git_worktree, branch_exists, resolve_commit_at, Fixture,
+    };
     use crate::worktree::WorktreeRemove;
     use anyhow::Result;
     use std::fs;
@@ -701,6 +701,7 @@ mod tests {
     #[test]
     fn stray_removal_clears_an_empty_shell_and_refuses_one_holding_files() -> Result<()> {
         let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
         let args = WorktreeRemove {
             target: None,
             commit: false,
@@ -713,14 +714,53 @@ mod tests {
         let occupied = fixture.root.join("occupied");
         fs::create_dir_all(&occupied)?;
         fs::write(occupied.join("work.txt"), "unexplained")?;
-        let refused = remove_stray(&occupied, &args, false).expect_err("files must not be deleted");
-        assert!(refused.to_string().contains("not empty"));
+        let refused =
+            remove_stray(&repo, &occupied, &args, false).expect_err("files must not be deleted");
+        assert!(
+            matches!(
+                refusal_of(&refused),
+                Some(Refusal::NotAWorktree { path }) if *path == occupied
+            ),
+            "{refused:?}"
+        );
         assert!(occupied.join("work.txt").is_file());
 
         let empty = fixture.root.join("empty");
         fs::create_dir_all(&empty)?;
-        remove_stray(&empty, &args, false)?;
+        remove_stray(&repo, &empty, &args, false)?;
         assert!(!empty.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn branch_deletion_refusals_are_typed() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let base = resolve_commit(&repo, "HEAD")?;
+        let target = fixture.root.join("ahead");
+        add_git_worktree(&repo, "ahead", &target, &base, WorktreeKind::NewBranch, &[])?;
+        fs::write(target.join("agent.txt"), "result")?;
+        run_git_at(&target, ["add", "."])?;
+        run_git_at(&target, ["commit", "-q", "-m", "agent result"])?;
+        teardown_worktree(&repo, &target, false)?;
+
+        let error = delete_local_branch(&repo, "refs/heads/ahead", false).unwrap_err();
+        assert!(
+            matches!(
+                refusal_of(&error),
+                Some(Refusal::Unmerged { branch }) if branch == "ahead"
+            ),
+            "{error:?}"
+        );
+        assert!(branch_exists(&repo, "ahead")?);
+        let error = delete_local_branch(&repo, "refs/heads/main", true).unwrap_err();
+        assert!(
+            matches!(
+                refusal_of(&error),
+                Some(Refusal::PrimaryBranch { branch }) if branch == "main"
+            ),
+            "{error:?}"
+        );
         Ok(())
     }
 

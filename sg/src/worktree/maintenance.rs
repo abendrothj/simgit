@@ -1,3 +1,4 @@
+use super::error::{Refusal, Refused};
 use super::fetch::remove_dead_fetch_refs;
 use super::locks::remove_dead_pending;
 use super::locks::{lock_present, lock_state, RegistryLock};
@@ -552,7 +553,8 @@ fn delete_branches_together(
 pub(super) fn delete_local_branch(repo: &RepoContext, branch_ref: &str, force: bool) -> Result<()> {
     let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref);
     if branch == "main" || branch == "master" {
-        bail!("refusing to delete primary branch '{branch}'");
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::PrimaryBranch { branch }).into());
     }
     delete_branch_unguarded(repo, branch, force)
 }
@@ -574,10 +576,8 @@ pub(super) fn delete_branch_unguarded(repo: &RepoContext, branch: &str, force: b
     // around simgit's safety flag, and never mentions the flag that exists for
     // exactly this. Answer in simgit's terms instead.
     if !force && String::from_utf8_lossy(&output.stderr).contains("not fully merged") {
-        bail!(
-            "branch '{branch}' is not fully merged: deleting it would drop commits\n\
-             merge it first, or delete it with the work by adding --delete-unmerged"
-        );
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::Unmerged { branch }).into());
     }
     Err(git_failure("delete worktree branch", &output))
 }

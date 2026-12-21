@@ -1,5 +1,5 @@
 use super::add::still_locked;
-use super::error::{LockHolder, Refusal, Refused, Step};
+use super::error::{Claim, LockHolder, Refusal, Refused, Step};
 use super::registry::{lookup_worktree_target, worktree_admin_dir, TargetLookup};
 use super::remove::remove_file_if_present;
 use super::repo::{discover_repo, state_dir};
@@ -397,11 +397,10 @@ impl PathClaim {
         let file = open_claim_file(repo, "paths", target.as_os_str().as_encoded_bytes())?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => bail!(
-                "another simgit is already creating a worktree at {}\n\
-                 wait for it to finish, or allocate a different path",
-                target.display()
-            ),
+            Err(fs::TryLockError::WouldBlock) => {
+                let what = Claim::Path(target.to_path_buf());
+                Err(Refused::new(repo, Refusal::ClaimHeld { what }).into())
+            }
             Err(fs::TryLockError::Error(error)) => {
                 Err(error).with_context(|| format!("claim the worktree path {}", target.display()))
             }
@@ -431,10 +430,10 @@ impl BranchClaim {
         let file = Self::open(repo, branch)?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => bail!(
-                "another simgit is already creating a worktree for branch '{branch}'\n\
-                 wait for it to finish, then work in that worktree"
-            ),
+            Err(fs::TryLockError::WouldBlock) => {
+                let what = Claim::Branch(branch.to_owned());
+                Err(Refused::new(repo, Refusal::ClaimHeld { what }).into())
+            }
             Err(fs::TryLockError::Error(error)) => {
                 Err(error).with_context(|| format!("claim the branch '{branch}'"))
             }
@@ -676,6 +675,35 @@ mod tests {
     use std::process::Command;
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
+
+    // Claims are `flock`s held per open file, so a second claim from this
+    // same process conflicts as one from another process would.
+    #[test]
+    fn claims_held_by_another_allocation_are_typed() -> Result<()> {
+        use crate::worktree::error::{refusal_of, Claim, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let _branch = BranchClaim::acquire(&repo, "agent/x")?;
+        let error = BranchClaim::acquire(&repo, "agent/x").err().unwrap();
+        assert!(
+            matches!(
+                refusal_of(&error),
+                Some(Refusal::ClaimHeld { what: Claim::Branch(branch) }) if branch == "agent/x"
+            ),
+            "{error:?}"
+        );
+        let target = fixture.root.join("wt");
+        let _path = PathClaim::acquire(&repo, &target)?;
+        let error = PathClaim::acquire(&repo, &target).err().unwrap();
+        assert!(
+            matches!(
+                refusal_of(&error),
+                Some(Refusal::ClaimHeld { what: Claim::Path(path) }) if *path == target
+            ),
+            "{error:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_blocking_claim_waits_for_the_holder() -> Result<()> {

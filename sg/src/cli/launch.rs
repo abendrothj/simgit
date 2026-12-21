@@ -212,7 +212,7 @@ fn reattach(
     check_creation_args(&args)?;
     let target = canonical_path(&cwd.join(args.path.as_deref().unwrap_or(&entry.path)));
     if target != canonical_path(&entry.path) {
-        refuse_occupied(&target)?;
+        refuse_occupied(repo, &target)?;
     }
     // The probe stands in for the parent `create_worktree` makes later.
     let probe =
