@@ -478,7 +478,7 @@ impl Repo {
 
 /// `remove_if_unchanged` for `found`, a linked worktree from a listing made
 /// before the branch claim: the hook finds its own by branch.
-pub(crate) fn remove_entry_if_unchanged(
+fn remove_entry_if_unchanged(
     repo: &RepoContext,
     found: &WorktreeEntry,
     origin: &BranchOrigin,

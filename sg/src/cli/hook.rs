@@ -6,15 +6,13 @@ use crate::worktree::fetch::fetch_change;
 use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
 use crate::worktree::maintenance::drop_branch_if_reached;
 use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry};
-use crate::worktree::remove::{
-    drop_deleted_registration, remove_entry_if_unchanged, teardown_worktree,
-};
+use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
 use crate::worktree::repo::{
     canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
     safe_path_component,
 };
 use crate::worktree::reuse::{resolve_registered, Resolved};
-use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, ReuseOptions, Step};
+use crate::worktree::{BranchOrigin, Kept, Outcome, Repo, RepoContext, ReuseOptions, Step};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
 use std::io::Read;
@@ -416,42 +414,44 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
     {
         return Ok(());
     }
-    let repo = discover_repo(&dir)?;
-    let branch = branch_for_name(&repo, &format!("agent-{id}"))?;
+    let repo = Repo::discover(&dir)?;
+    let context = repo.context();
+    let branch = branch_for_name(context, &format!("agent-{id}"))?;
     let reference = format!("refs/heads/{branch}");
     // A plain subagent has no branch: leave without listing or claiming, so
     // its stop writes nothing to the repository.
-    let exists = git_output_common(&repo, ["show-ref", "--verify", "--quiet", &reference])?;
+    let exists = git_output_common(context, ["show-ref", "--verify", "--quiet", &reference])?;
     match exists.status.code() {
         Some(0) => {}
         Some(1) => return Ok(()),
         _ => return Err(git_failure("look up branch", &exists)),
     }
     // No worktree on the branch (switched away, or already removed): leave all.
-    let Some(entry) = list_worktrees(&repo)?
+    let Some(worktree) = repo
+        .list()?
         .into_iter()
-        .find(|entry| !entry.is_main && entry.branch.as_deref() == Some(reference.as_str()))
+        .find(|worktree| !worktree.main && worktree.branch.as_deref() == Some(branch.as_str()))
     else {
         return Ok(());
     };
-    match remove_entry_if_unchanged(&repo, &entry, &BranchOrigin::Created(branch))? {
+    match repo.remove_if_unchanged(&worktree.path, BranchOrigin::Created(branch))? {
         Outcome::Kept(Kept::Uncommitted) => {
             bail!(
                 "{} has uncommitted changes; keeping it",
-                entry.path.display()
+                worktree.path.display()
             )
         }
         Outcome::Kept(Kept::UnreachedCommits { branch }) => {
             bail!("{branch} holds unpushed commits; keeping it")
         }
         Outcome::Kept(Kept::Locked { holder, unfinished }) => {
-            let path = entry.path;
+            let path = worktree.path;
             let refusal = Refusal::Locked {
                 path,
                 holder,
                 unfinished,
             };
-            Err(Refused::new(&repo, refusal).into())
+            Err(Refused::new(context, refusal).into())
         }
         // Removed, or nothing of this subagent's is left to clean up.
         _ => Ok(()),
