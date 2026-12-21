@@ -1061,6 +1061,7 @@ mod tests {
             &deleting(BranchDeletion::NoCommitLost),
         )?;
         assert!(branch_exists(repo.context(), "topic")?);
+        assert!(!branch_exists(repo.context(), "alias")?);
         Ok(())
     }
 

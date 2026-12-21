@@ -734,9 +734,6 @@ mod tests {
         Ok(())
     }
 
-    /// Recovery from a stranded lock turns entirely on the lock naming its holder:
-    /// without that, clearing one is a guess about whether a command is still
-    /// writing the checkout.
     /// A lock from before simgit recorded its pid names no process to check:
     /// `unlock` clears it, so it is not reported as held by a live one.
     #[test]
@@ -758,6 +755,9 @@ mod tests {
         Ok(())
     }
 
+    /// Recovery from a stranded lock turns entirely on the lock naming its holder:
+    /// without that, clearing one is a guess about whether a command is still
+    /// writing the checkout.
     #[test]
     fn a_lock_names_its_owner_and_an_exited_owner_is_not_alive() -> Result<()> {
         let fixture = Fixture::new()?;
