@@ -47,8 +47,17 @@
 //! - [`Repo::unlock`] clears a lock a simgit process left when it died.
 //! - [`doctor`] reports what a directory's filesystem, and its repository if
 //!   it is in one, are ready for.
-//!
-//! `run`'s workspaces, `gc`, `prune` and `repair` are still command-line only.
+//! - [`Repo::reuse_or_add`] hands out a branch's worktree, reusing the one
+//!   registered for it or creating one, locked as in use.
+//! - [`Repo::lock`] locks a worktree as in use until the [`WorktreeLock`] is
+//!   dropped, so `gc` skips it and `remove` refuses it.
+//! - [`Repo::fetch_pull_request`] fetches a pull request's head commit from
+//!   `origin`.
+//! - [`Repo::gc`] reaps idle ephemeral worktrees, and says why it kept each
+//!   one it skipped.
+//! - [`Repo::prune`] drops registrations of worktrees deleted by hand and
+//!   unused cached baselines.
+//! - [`Repo::repair`] remounts overlay worktrees after a reboot.
 //!
 //! ## Errors
 //!
@@ -60,8 +69,8 @@
 //!
 //! ## Contract
 //!
-//! - Pass absolute paths: `add`, `remove` and `remove_if_unchanged` refuse
-//!   relative ones. No operation changes the current directory, prints, or
+//! - Pass absolute paths: `add`, `remove`, `remove_if_unchanged`, `lock` and
+//!   `reuse_or_add` refuse relative ones. No operation changes the current directory, prints, or
 //!   exits. The current directory is read only to resolve a relative
 //!   `SIMGIT_WORKTREE_ROOT`, or a relative directory given to `discover`.
 //! - These environment variables are read: `SIMGIT_POPULATE`,
@@ -71,8 +80,12 @@
 //!   locks held per open file, so two threads conflict exactly as two
 //!   processes do. A child process forked while another thread holds one keeps
 //!   it until it execs: a [`Refusal::ClaimHeld`] in that window passes on retry.
-//! - Exactly two options destroy work Git cannot give back:
-//!   [`RemoveOptions::discard_dirty`] and [`BranchDeletion::Unmerged`].
+//! - Exactly three options destroy work Git cannot give back:
+//!   [`RemoveOptions::discard_dirty`], [`GcOptions::discard_dirty`] and
+//!   [`BranchDeletion::Unmerged`].
+//! - `gc` is a sweep of the whole repository: with a short
+//!   [`GcOptions::older_than`] it can reap a clean worktree another caller is
+//!   about to start work in. Run it as maintenance, not after each job.
 //! - Public types are `#[non_exhaustive]`: new fields and variants are not
 //!   breaking changes. So are the struct variants of the result and error
 //!   types (`Refusal`, `LockHolder`, `Outcome`, `Kept`, `Warning`): match
@@ -99,6 +112,7 @@ pub use cli::run_cli;
 // handler is passed as its address, so `SIG_DFL` and `SIG_IGN` fit the same
 // parameter.
 extern "C" {
+    #[cfg(feature = "cli")]
     pub(crate) fn signal(signum: std::ffi::c_int, handler: usize) -> usize;
     pub(crate) fn kill(pid: i32, signal: std::ffi::c_int) -> std::ffi::c_int;
     pub(crate) fn setsid() -> i32;
