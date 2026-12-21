@@ -12,24 +12,32 @@ keywords    = ["git", "worktree", "copy-on-write", "agents", "cli"]
 categories  = ["command-line-utilities", "development-tools"]
 
 [lib]
-name = "simgit_cli"
+name = "simgit"
 path = "src/lib.rs"
 
 [[bin]]
 name = "simgit"
 path = "src/bin/simgit.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "sg"
 path = "src/bin/sg.rs"
+required-features = ["cli"]
+
+[features]
+# The command-line layer and the binaries. A program linking simgit as a
+# library turns it off: `default-features = false`.
+default = ["cli"]
+cli = ["dep:clap", "dep:minisign-verify"]
 
 [dependencies]
-clap.workspace        = true
+clap = { workspace = true, optional = true }
 serde_json.workspace  = true
 anyhow.workspace      = true
 uuid.workspace        = true
 sha1.workspace        = true
-minisign-verify.workspace = true
+minisign-verify = { workspace = true, optional = true }
 sha2.workspace        = true
 
 [dev-dependencies]

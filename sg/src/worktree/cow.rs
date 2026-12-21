@@ -1,3 +1,4 @@
+use super::error::Problem;
 use super::locks::{process_alive, temp_owner, BaselineBuildClaim};
 use super::repo::{git_failure, run_command, state_dir};
 use super::RepoContext;
@@ -232,10 +233,8 @@ pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseli
     // Publishing is atomic and `prune` only moves baselines while it holds
     // the lock exclusively, so under the shared lock a partial entry is damage.
     if final_dir.exists() {
-        bail!(
-            "cached baseline {} is incomplete; run `simgit prune --all`",
-            final_dir.display()
-        );
+        let path = final_dir.clone();
+        return Err(Problem::BaselineIncomplete { path }.into());
     }
     drop(lock);
 
@@ -828,8 +827,8 @@ fn touch(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::repo::{discover_repo, resolve_commit, state_dir};
-    use crate::commands::worktree::test_support::Fixture;
+    use crate::worktree::repo::{discover_repo, resolve_commit, state_dir};
+    use crate::worktree::test_support::Fixture;
     use anyhow::Result;
     use std::fs;
     use std::path::PathBuf;
@@ -848,7 +847,7 @@ mod tests {
             "smudged:content\n"
         );
 
-        crate::commands::worktree::test_support::git(
+        crate::worktree::test_support::git(
             &fixture.repo,
             [
                 "config",
@@ -872,10 +871,7 @@ mod tests {
         let repo = discover_repo(&fixture.repo)?;
         let commit = resolve_commit(&repo, "HEAD")?;
         let first = ensure_baseline(&repo, &commit)?.tree;
-        crate::commands::worktree::test_support::git(
-            &fixture.repo,
-            ["config", "user.name", "Someone Else"],
-        )?;
+        crate::worktree::test_support::git(&fixture.repo, ["config", "user.name", "Someone Else"])?;
         assert_eq!(first, ensure_baseline(&repo, &commit)?.tree);
         Ok(())
     }

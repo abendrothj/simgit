@@ -1,21 +1,25 @@
 //! Command launch and workspace selection, independent of the chosen agent.
 
-use super::add::{
+use super::render::{links, Wording};
+use crate::worktree::add::{
     check_creation_args, create_worktree, refuse_occupied, refuse_sparse_overlay,
     select_populate_mode, CreatedWorktree,
 };
-use super::locks::held_by_live_simgit;
-use super::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
-use super::registry::{
+use crate::worktree::locks::held_by_live_simgit;
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
+use crate::worktree::registry::{
     admin_dirs, list_worktrees, mark_ephemeral, registration_gone, short_branch,
     worktree_admin_dir, worktree_description, WorktreeEntry,
 };
-use super::remove::{deleted_worktree_settings, drop_deleted_registration, remove_file_if_present};
-use super::repo::{
+use crate::worktree::remove::{
+    deleted_worktree_settings, drop_deleted_registration, remove_file_if_present,
+};
+use crate::worktree::repo::{
     canonical_path, discover_repo, git_failure, git_output_common, nearest_existing_directory,
     working_tree_at,
 };
-use super::{overlay, shell_quote, Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{overlay, shell_quote, RepoContext, Step, WorktreeAdd};
+use crate::worktree::{AddOptions, Checkout, NewBranch};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -124,7 +128,7 @@ pub(super) fn resolve_branch_worktree(
     let registered = list_worktrees(repo)?
         .into_iter()
         .find(|entry| entry.branch.as_deref() == Some(wanted.as_str()));
-    resolve_registered(repo, cwd, template, claim, registered, Caller::Cli)
+    resolve_registered(repo, cwd, template, claim, registered)
 }
 
 /// `resolve_branch_worktree` once the caller has read, under `claim`, the
@@ -136,7 +140,6 @@ pub(super) fn resolve_registered(
     template: WorktreeAdd,
     claim: BranchClaim,
     registered: Option<WorktreeEntry>,
-    caller: Caller,
 ) -> Result<Resolved> {
     let branch = template
         .branch
@@ -144,8 +147,7 @@ pub(super) fn resolve_registered(
         .context("branch is required to create a workspace")?;
     if let Some(entry) = &registered {
         if !entry.is_main && registration_gone(repo, &entry.path) {
-            return reattach(repo, cwd, entry, &template, Some(claim), caller)
-                .map(Resolved::Created);
+            return reattach(repo, cwd, entry, &template, Some(claim)).map(Resolved::Created);
         }
     }
     let existing = registered
@@ -162,8 +164,32 @@ pub(super) fn resolve_registered(
         Some(1) => false,
         _ => return Err(git_failure("look up branch", &exists)),
     };
-    let created = create_worktree(repo, cwd, &WorktreeAdd { attach, ..template }, Some(claim))?;
-    Ok(Resolved::Created(created))
+    let checkout = match attach {
+        true => Checkout::Attach(branch),
+        false => Checkout::New(NewBranch::Named(branch)),
+    };
+    let options = creation_options(&template, checkout, cwd)?;
+    Ok(Resolved::Created(create_worktree(
+        repo,
+        &options,
+        Some(claim),
+    )?))
+}
+
+/// `template`'s settings as the options to create `checkout`, its path
+/// resolved against `cwd`.
+fn creation_options(template: &WorktreeAdd, checkout: Checkout, cwd: &Path) -> Result<AddOptions> {
+    if matches!(checkout, Checkout::Attach(_)) && template.base.is_some() {
+        bail!("--base cannot be used with an existing branch");
+    }
+    Ok(AddOptions {
+        checkout,
+        path: template.path.as_ref().map(|path| cwd.join(path)),
+        base: template.base.clone(),
+        sparse: template.sparse.clone(),
+        require_cow: template.require_cow,
+        ephemeral: template.ephemeral,
+    })
 }
 
 /// Create again the worktree `entry` names, which was deleted by hand: on its
@@ -175,7 +201,6 @@ fn reattach(
     entry: &WorktreeEntry,
     template: &WorktreeAdd,
     claim: Option<BranchClaim>,
-    caller: Caller,
 ) -> Result<CreatedWorktree> {
     let refused = || {
         format!(
@@ -186,34 +211,26 @@ fn reattach(
     // Its lifetime and cone go with the registration, so read them first;
     // `run --persistent` removes the marker again once the lock is taken.
     let (ephemeral, sparse) =
-        deleted_worktree_settings(repo, entry, template.sparse.is_empty(), caller)
-            .with_context(refused)?;
-    let args = WorktreeAdd {
-        branch: entry
-            .branch
-            .as_deref()
-            .map(|reference| short_branch(reference).to_owned()),
-        detach: entry.branch.is_none(),
-        attach: entry.branch.is_some(),
-        path: Some(template.path.clone().unwrap_or_else(|| entry.path.clone())),
-        sparse: if template.sparse.is_empty() {
-            sparse
-        } else {
-            template.sparse.clone()
-        },
-        base: match entry.branch {
-            Some(_) => template.base.clone(),
-            None => entry.head.clone(),
-        },
-        require_cow: template.require_cow,
-        ephemeral: template.ephemeral || ephemeral,
+        deleted_worktree_settings(repo, entry, template.sparse.is_empty()).with_context(refused)?;
+    let checkout = match &entry.branch {
+        Some(reference) => Checkout::Attach(short_branch(reference).to_owned()),
+        None => Checkout::Detached,
     };
     // Every error that can be known before the drop, so a refused command
     // changes nothing: arguments, the destination, and the populate mode.
+    let mut args = creation_options(template, checkout, cwd)?;
+    let target = canonical_path(&cwd.join(template.path.as_deref().unwrap_or(&entry.path)));
+    args.path = Some(target.clone());
+    if args.sparse.is_empty() {
+        args.sparse = sparse;
+    }
+    if entry.branch.is_none() {
+        args.base = entry.head.clone();
+    }
+    args.ephemeral |= ephemeral;
     check_creation_args(&args)?;
-    let target = canonical_path(&cwd.join(args.path.as_deref().unwrap_or(&entry.path)));
     if target != canonical_path(&entry.path) {
-        refuse_occupied(&target)?;
+        refuse_occupied(repo, &target)?;
     }
     // The probe stands in for the parent `create_worktree` makes later.
     let probe =
@@ -222,11 +239,11 @@ fn reattach(
         &args.sparse,
         select_populate_mode(repo, &probe, args.require_cow)?,
     )?;
-    drop_deleted_registration(repo, entry, "then run again", caller).with_context(refused)?;
+    drop_deleted_registration(repo, entry, Step::Reattach).with_context(refused)?;
     // The marker and cone went with the registration and are not restored on a
     // failure here (restoring them would need the registration this just
     // dropped), so the error names them for the retry to pass again.
-    create_worktree(repo, cwd, &args, claim).with_context(|| {
+    create_worktree(repo, &args, claim).with_context(|| {
         let mut lost = Vec::new();
         if args.ephemeral {
             lost.push("--ephemeral".to_owned());
@@ -264,8 +281,6 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
     let repo = discover_repo(&cwd)?;
     let template = WorktreeAdd {
         branch: args.branch,
-        detach: false,
-        attach: false,
         path: args.path,
         sparse: args.sparse,
         base: args.base,
@@ -301,6 +316,9 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
             (path, lock)
         }
         Resolved::Created(created) => {
+            for warning in &created.warnings {
+                eprintln!("{}", super::render::warning(warning));
+            }
             eprintln!("mode: {}", created.mode.label());
             let lock = WorktreeLock::take_over_allocation(&repo, &created.target)?;
             (created.target, lock)
@@ -585,13 +603,12 @@ fn pick_worktree(
                             Some(name) => Some(BranchClaim::acquire(repo, name)?),
                             None => None,
                         };
-                        reattach(repo, cwd, entry, &template, claim, Caller::Cli)
-                            .map(Resolved::Created)
+                        reattach(repo, cwd, entry, &template, claim).map(Resolved::Created)
                     });
                 match chosen {
                     Ok(resolved) => return Ok((branch, resolved)),
                     Err(reason) => {
-                        eprintln!("{reason:#}");
+                        eprintln!("{}", links(&reason, Wording::Cli).join(": "));
                         eprintln!("Choose another workspace.");
                         continue;
                     }
@@ -608,11 +625,11 @@ fn pick_worktree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::create_worktree;
-    use crate::commands::worktree::locks::BranchClaim;
-    use crate::commands::worktree::repo::discover_repo;
-    use crate::commands::worktree::test_support::{Fixture, SpawnLoad};
-    use crate::commands::worktree::WorktreeAdd;
+    use crate::worktree::add::create_worktree;
+    use crate::worktree::locks::BranchClaim;
+    use crate::worktree::repo::discover_repo;
+    use crate::worktree::test_support::{Fixture, SpawnLoad};
+    use crate::worktree::WorktreeAdd;
     use anyhow::Result;
     use std::path::PathBuf;
 
@@ -623,8 +640,6 @@ mod tests {
         let repo = discover_repo(&fixture.repo)?;
         let template = |path: Option<PathBuf>| WorktreeAdd {
             branch: Some("rel/branch".to_owned()),
-            detach: false,
-            attach: false,
             path,
             sparse: Vec::new(),
             base: None,
@@ -633,12 +648,11 @@ mod tests {
         };
         let existing = fixture.root.join("rel-worktree");
         let claim = BranchClaim::acquire(&repo, "rel/branch")?;
-        let created = create_worktree(
-            &repo,
-            &fixture.root,
-            &template(Some(existing.clone())),
-            Some(claim),
-        )?;
+        let options = AddOptions {
+            path: Some(existing.clone()),
+            ..AddOptions::new(Checkout::New(NewBranch::Named("rel/branch".to_owned())))
+        };
+        let created = create_worktree(&repo, &options, Some(claim))?;
 
         // The process cwd is not fixture.root, so only `cwd` can resolve this.
         // Blocking: a child forked by a parallel test holds the first claim's

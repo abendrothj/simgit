@@ -1,24 +1,24 @@
 //! `simgit hook <provider>`: adapt an agent harness's hook payload to simgit.
 
-use super::add::release_allocation_lock;
 use super::launch::{resolve_registered, Resolved};
-use super::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
-use super::locks::{process_alive, temp_owner};
-use super::registry::{
-    list_worktrees, registration_gone, worktree_dirty, worktree_path_for_branch, WorktreeEntry,
+use crate::worktree::add::release_allocation_lock;
+use crate::worktree::error::{Refusal, Refused};
+use crate::worktree::fetch::fetch_change;
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
+use crate::worktree::maintenance::drop_branch_if_reached;
+use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry};
+use crate::worktree::remove::{
+    drop_deleted_registration, remove_entry_if_unchanged, teardown_worktree,
 };
-use super::remove::{drop_deleted_registration, teardown_worktree};
-use super::repo::{
-    canonical_path, default_worktree_path, discover_repo, git_common_command, git_failure,
-    git_output_common, output_retrying_half_written_registration, safe_path_component,
+use crate::worktree::repo::{
+    canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
+    safe_path_component,
 };
-use super::{Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, Step, WorktreeAdd};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
-use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 #[derive(Args)]
 pub struct WorktreeHook {
@@ -54,7 +54,7 @@ pub fn hook(args: WorktreeHook, json: bool) -> Result<()> {
     let HookProvider::ClaudeCode = args.provider;
     match payload["hook_event_name"].as_str() {
         Some("SessionStart") => {
-            if let Some(message) = crate::commands::update::notice::session_start_message() {
+            if let Some(message) = crate::cli::update::notice::session_start_message() {
                 println!("{}", serde_json::json!({ "systemMessage": message }));
             }
             Ok(())
@@ -172,135 +172,11 @@ fn default_base(repo: &RepoContext) -> Result<String> {
     .to_owned())
 }
 
-/// Where a fetch lands: `<pid>-<uuid>` under this prefix, so that `prune`
-/// can tell a killed create's ref from a running one's.
-const FETCH_REFS: &str = "refs/simgit/fetch/";
-
 /// The change number in a `pr-<n>` name: `pr-` plus ASCII digits only, kept as
 /// text so it reaches the refspec verbatim whatever its size.
 fn change_number(name: &str) -> Option<&str> {
     let digits = name.strip_prefix("pr-")?;
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(digits)
-}
-
-/// Fetch a change's head from origin as Claude Code does natively, trying the
-/// GitHub ref and then the GitLab one, and return its commit.
-///
-/// Each fetch lands in its own temporary ref: the shared `FETCH_HEAD` would let
-/// two parallel creates for different changes read each other's commit.
-fn fetch_change(repo: &RepoContext, number: &str) -> Result<String> {
-    for remote_ref in [
-        format!("pull/{number}/head"),
-        format!("merge-requests/{number}/head"),
-    ] {
-        let temporary = format!(
-            "{FETCH_REFS}{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        );
-        let fetched = fetch_ref(repo, &format!("+{remote_ref}:{temporary}"))?;
-        if !fetched.status.success() {
-            let complaint = String::from_utf8_lossy(&fetched.stderr);
-            // Only a ref the remote lacks means "try the other forge's ref".
-            if complaint.contains("couldn't find remote ref") {
-                continue;
-            }
-            bail!(
-                "pull request {number}: fetching {remote_ref} from origin failed: {}",
-                fetch_complaint(&complaint)
-            );
-        }
-        let commit = git_output_common(
-            repo,
-            ["rev-parse", "--verify", &format!("{temporary}^{{commit}}")],
-        )?;
-        let deleted = git_output_common(repo, ["update-ref", "-d", &temporary])?;
-        if !commit.status.success() {
-            return Err(git_failure("read the fetched commit", &commit));
-        }
-        if !deleted.status.success() {
-            return Err(git_failure("delete the temporary fetch ref", &deleted));
-        }
-        return Ok(String::from_utf8_lossy(&commit.stdout).trim().to_owned());
-    }
-    bail!(
-        "pull request {number}: neither pull/{number}/head nor merge-requests/{number}/head could be fetched from origin"
-    )
-}
-
-/// Delete the fetch refs that creates killed before deleting them left, once
-/// the process each names is gone; a running one's, and one that names no
-/// process, are kept. Best effort, like `remove_dead_pending`.
-pub(super) fn remove_dead_fetch_refs(repo: &RepoContext) {
-    let Ok(listed) = git_output_common(repo, ["for-each-ref", "--format=%(refname)", FETCH_REFS])
-    else {
-        return;
-    };
-    let dead: String = String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .filter(|reference| {
-            reference
-                .strip_prefix(FETCH_REFS)
-                .and_then(|name| temp_owner(name, '-'))
-                .is_some_and(|pid| !process_alive(pid))
-        })
-        .map(|reference| format!("delete {reference}\n"))
-        .collect();
-    if !listed.status.success() || dead.is_empty() {
-        return;
-    }
-    // One transaction for them all rather than a `git` per ref.
-    let mut command = git_common_command(repo);
-    command
-        .args(["update-ref", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(mut child) = command.spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(dead.as_bytes());
-        }
-        let _ = child.wait();
-    }
-}
-
-/// `git fetch origin <refspec>`, retried when its connectivity check died on a
-/// worktree registration another allocation was half-way through writing.
-fn fetch_ref(repo: &RepoContext, refspec: &str) -> Result<std::process::Output> {
-    // No terminal prompt: a credential request must fail, not hang the hook.
-    // Git's own prompts obey the variable; ssh's need the terminal gone.
-    let mut command = git_common_command(repo);
-    // SAFETY: between fork and exec the closure only calls `setsid`, which is
-    // async-signal-safe, and reads `errno`.
-    unsafe {
-        command.pre_exec(|| match crate::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
-    command.env("GIT_TERMINAL_PROMPT", "0").args([
-        "fetch",
-        "--quiet",
-        "--no-write-fetch-head",
-        "origin",
-        refspec,
-    ]);
-    output_retrying_half_written_registration(&mut command)
-}
-
-/// The line of a failed fetch's stderr that says what went wrong: Git's first
-/// `fatal:` line, since the last is often advice such as "and the repository
-/// exists.".
-fn fetch_complaint(stderr: &str) -> &str {
-    let mut lines = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    lines
-        .clone()
-        .find(|line| line.starts_with("fatal:"))
-        .or_else(|| lines.next_back())
-        .unwrap_or("no error output")
 }
 
 /// Create or reuse the worktree for the payload's `name` and print its path,
@@ -344,16 +220,16 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     };
     let template = WorktreeAdd {
         branch: Some(branch),
-        detach: false,
-        attach: false,
-        path: None,
+        // Only for a new worktree, which the library would place from the
+        // process's directory; a registered one stays where it is.
+        path: registered.is_none().then(|| home.clone()),
         sparse: Vec::new(),
         base,
         require_cow: false,
         ephemeral: false,
     };
     // One deleted by hand is created again at its path, as `run` does.
-    let path = match resolve_registered(&repo, &main, template, claim, registered, Caller::Hook)? {
+    let path = match resolve_registered(&repo, &main, template, claim, registered)? {
         Resolved::Existing(path) => {
             // An overlay whose mount is gone is not reattached: `simgit repair`
             // remounts it.
@@ -369,84 +245,15 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
         }
         Resolved::Created(created) => {
             release_allocation_lock(&repo, &created.target)?;
+            for warning in &created.warnings {
+                eprintln!("{}", super::render::warning(warning));
+            }
             eprintln!("mode: {}", created.mode.label());
             created.target
         }
     };
     println!("{}", path.display());
     Ok(())
-}
-
-/// Whether `branch` holds a commit that no other ref reaches: whether no ref
-/// but the branch contains its tip. A symbolic ref to the branch (or to such a
-/// ref) is the branch again and reaches nothing more. Worktrees' `HEAD`s are
-/// not refs, so a detached `HEAD` alone never counts as reaching it.
-fn holds_unreached_commits(repo: &RepoContext, branch: &str) -> Result<bool> {
-    let branch_ref = format!("refs/heads/{branch}");
-    let output = git_output_common(
-        repo,
-        [
-            "for-each-ref",
-            "--format=%(refname)%00%(symref)",
-            "--contains",
-            &branch_ref,
-        ],
-    )?;
-    if !output.status.success() {
-        return Err(git_failure("look for unreached commits", &output));
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    let refs: Vec<(&str, &str)> = listing
-        .lines()
-        .filter_map(|line| line.split_once('\0'))
-        .collect();
-    // The branch and the symbolic refs that lead to it, however indirectly.
-    let mut same = vec![branch_ref.as_str()];
-    while let Some(&(name, _)) = refs
-        .iter()
-        .find(|(name, target)| !same.contains(name) && same.contains(target))
-    {
-        same.push(name);
-    }
-    Ok(refs.iter().all(|(name, _)| same.contains(name)))
-}
-
-/// The commit `branch` points at, or `None` when there is no such branch.
-fn branch_tip(repo: &RepoContext, branch: &str) -> Result<Option<String>> {
-    let reference = format!("refs/heads/{branch}");
-    let output = git_output_common(repo, ["rev-parse", "--verify", "--quiet", &reference])?;
-    match output.status.code() {
-        Some(0) => Ok(Some(
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        )),
-        Some(1) => Ok(None),
-        _ => Err(git_failure("look up branch", &output)),
-    }
-}
-
-/// Delete `branch` when deleting it loses no commit; returns whether it did.
-/// The delete names the tip read before the check, so a commit that lands in
-/// between makes Git refuse it and the branch stays.
-fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result<bool> {
-    if branch == "main" || branch == "master" {
-        bail!("refusing to delete primary branch '{branch}'");
-    }
-    let Some(tip) = branch_tip(repo, branch)? else {
-        return Ok(false);
-    };
-    // `update-ref` does not check worktrees as `branch -d` does, so look here.
-    if holds_unreached_commits(repo, branch)? || worktree_path_for_branch(repo, branch)?.is_some() {
-        return Ok(false);
-    }
-    let reference = format!("refs/heads/{branch}");
-    let deleted = git_output_common(repo, ["update-ref", "-d", &reference, &tip])?;
-    if deleted.status.success() {
-        return Ok(true);
-    }
-    if branch_tip(repo, branch)?.as_deref() != Some(tip.as_str()) {
-        return Ok(false);
-    }
-    Err(git_failure("delete worktree branch", &deleted))
 }
 
 /// The worktree registered at `path`, compared in canonical form so a path
@@ -457,14 +264,18 @@ fn registered_at(repo: &RepoContext, path: &Path) -> Result<Option<WorktreeEntry
         .find(|entry| canonical_path(&entry.path) == path))
 }
 
-/// Where `WorktreeCreate` allocates `branch`: `create_worktree`'s default path
-/// from the main checkout.
+/// Where `WorktreeCreate` allocates `branch`: `create_worktree`'s default path,
+/// except that a relative `SIMGIT_WORKTREE_ROOT` names a directory from the
+/// main checkout, not from wherever Claude Code started the hook.
 fn allocation_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
-    Ok(canonical_path(
-        &repo
+    let path = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
+        Some(root) if !root.is_empty() && Path::new(&root).is_relative() => repo
             .main_worktree
-            .join(default_worktree_path(repo, branch)?),
-    ))
+            .join(root)
+            .join(safe_path_component(branch)),
+        _ => default_worktree_path(repo, branch)?,
+    };
+    Ok(canonical_path(&path))
 }
 
 /// The `simgit/<name>` branch whose allocation path is `path`, whatever branch
@@ -565,10 +376,9 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
     // registration holds, whatever `--discard-dirty` says.
     if registration_gone(&repo, &entry.path) {
         // There is no `run` to repeat here: name the removal that works by hand.
-        let then = Caller::Hook.then_remove(&repo, &entry.path);
-        drop_deleted_registration(&repo, &entry, &then, Caller::Hook)?;
+        drop_deleted_registration(&repo, &entry, Step::Remove)?;
     } else {
-        teardown_worktree(&repo, &entry.path, discard_dirty, Caller::Hook)?;
+        teardown_worktree(&repo, &entry.path, discard_dirty)?;
     }
     drop_branch_if_reached(&repo, &branch)?;
     Ok(())
@@ -589,7 +399,7 @@ fn on_subagent_stop(payload: &serde_json::Value) -> Result<()> {
 fn subagent_stop_note(error: &anyhow::Error) -> String {
     format!(
         "simgit: SubagentStop: {}",
-        crate::one_line(&format!("{error:#}"))
+        super::one_line(&super::render::links(error, super::render::Wording::Hook).join(": "))
     )
 }
 
@@ -620,53 +430,41 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         Some(1) => return Ok(()),
         _ => return Err(git_failure("look up branch", &exists)),
     }
-    let checked_out = |repo: &RepoContext| -> Result<Option<WorktreeEntry>> {
-        Ok(list_worktrees(repo)?
-            .into_iter()
-            .find(|entry| !entry.is_main && entry.branch.as_deref() == Some(reference.as_str())))
-    };
     // No worktree on the branch (switched away, or already removed): leave all.
-    if checked_out(&repo)?.is_none() {
-        return Ok(());
-    }
-    // Held to the end, and the lookup repeated under it: two concurrent
-    // `git worktree remove` calls on one worktree both fail and leave its
-    // branch behind; WorktreeCreate and WorktreeRemove take the same claim.
-    let _claim = BranchClaim::acquire_blocking(&repo, &branch)?;
-    let Some(entry) = checked_out(&repo)? else {
+    let Some(entry) = list_worktrees(&repo)?
+        .into_iter()
+        .find(|entry| !entry.is_main && entry.branch.as_deref() == Some(reference.as_str()))
+    else {
         return Ok(());
     };
-    let present = entry.path.exists();
-    if present {
-        if worktree_dirty(&entry.path)? {
+    match remove_entry_if_unchanged(&repo, &entry, &BranchOrigin::Created(branch))? {
+        Outcome::Kept(Kept::Uncommitted) => {
             bail!(
                 "{} has uncommitted changes; keeping it",
                 entry.path.display()
-            );
+            )
         }
-        ensure_unlocked(&repo, &entry.path)?;
-    } else if registration_gone(&repo, &entry.path) {
-        // Deleted by hand: drop its own registration, as WorktreeRemove does,
-        // and no other; a refusal is reported like any other and keeps it.
-        let then = Caller::Hook.then_remove(&repo, &entry.path);
-        drop_deleted_registration(&repo, &entry, &then, Caller::Hook)?;
-    } else {
-        // An overlay worktree whose directory is not mounted: nothing to clean up.
-        return Ok(());
+        Outcome::Kept(Kept::UnreachedCommits { branch }) => {
+            bail!("{branch} holds unpushed commits; keeping it")
+        }
+        Outcome::Kept(Kept::Locked { holder, unfinished }) => {
+            let path = entry.path;
+            let refusal = Refusal::Locked {
+                path,
+                holder,
+                unfinished,
+            };
+            Err(Refused::new(&repo, refusal).into())
+        }
+        // Removed, or nothing of this subagent's is left to clean up.
+        _ => Ok(()),
     }
-    if holds_unreached_commits(&repo, &branch)? {
-        bail!("{branch} holds unpushed commits; keeping it");
-    }
-    if present {
-        teardown_worktree(&repo, &entry.path, false, Caller::Hook)?;
-    }
-    drop_branch_if_reached(&repo, &branch)?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree::maintenance::holds_unreached_commits;
     use std::process::Command;
 
     // Git's own messages can span lines (on Linux, "Stopping at filesystem
@@ -681,7 +479,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        crate::commands::worktree::test_support::isolate_git_config();
+        crate::worktree::test_support::isolate_git_config();
         let status = Command::new("git")
             .current_dir(dir)
             .args(args)

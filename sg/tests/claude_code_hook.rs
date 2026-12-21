@@ -356,6 +356,24 @@ fn create_prints_exactly_one_path() {
     assert!(stderr(&output).contains("mode:"), "{}", stderr(&output));
 }
 
+/// The hook runs wherever Claude Code starts it, so a relative
+/// `SIMGIT_WORKTREE_ROOT` names a directory from the project's main checkout.
+#[test]
+fn create_reads_a_relative_worktree_root_from_the_main_checkout() {
+    let fixture = HookFixture::new();
+    let output = fixture.run_with_env(
+        &fixture.repo,
+        &[],
+        &[],
+        &create_payload("s1", &fixture.repo).to_string(),
+        &[("SIMGIT_WORKTREE_ROOT", std::ffi::OsStr::new("agents"))],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let path = stdout_path(&output);
+    let expected = fixture.repo.join("agents").canonicalize().unwrap();
+    assert_eq!(path.parent(), Some(expected.as_path()));
+}
+
 #[test]
 fn create_twice_returns_the_same_path() {
     let fixture = HookFixture::new();
@@ -398,6 +416,29 @@ fn create_attaches_an_existing_branch_without_moving_it() {
     let path = stdout_path(&output);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), old);
     assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/s2"]).trim(), old);
+}
+
+/// A worktree on the name's branch away from the hook's own path is still the
+/// name's, and one deleted by hand comes back where it was.
+#[test]
+fn create_reuses_its_branch_registered_elsewhere() {
+    let fixture = HookFixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+    let elsewhere_arg = elsewhere.to_str().expect("utf-8 path");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-q", "-b", "simgit/s9", elsewhere_arg],
+    );
+    let elsewhere = elsewhere.canonicalize().expect("canonical");
+    let output = fixture.hook(&[], create_payload("s9", &fixture.repo));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout_path(&output), elsewhere);
+
+    fs::remove_dir_all(&elsewhere).expect("delete by hand");
+    let output = fixture.hook(&[], create_payload("s9", &fixture.repo));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout_path(&output), elsewhere);
+    assert!(elsewhere.join("README.md").is_file());
 }
 
 #[test]

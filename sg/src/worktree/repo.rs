@@ -1,5 +1,6 @@
 //! Repository discovery, paths, and the `git` process helpers.
 
+use super::error::Problem;
 use super::registry::worktree_admin_dir;
 use super::{RepoContext, Superproject};
 use anyhow::{bail, Context, Result};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-pub(super) fn nearest_existing_directory(path: &Path) -> Result<PathBuf> {
+pub(crate) fn nearest_existing_directory(path: &Path) -> Result<PathBuf> {
     let mut candidate = path;
     loop {
         if candidate.is_dir() {
@@ -64,7 +65,7 @@ pub(super) fn lexical_normalize(path: &Path) -> PathBuf {
 /// comparing the path it passed in against the path simgit hands back would
 /// otherwise see a mismatch, and a lexical inside-the-repository test would
 /// reject a destination that is nowhere near it.
-pub(super) fn canonical_path(path: &Path) -> PathBuf {
+pub(crate) fn canonical_path(path: &Path) -> PathBuf {
     // A path whose ancestors cannot be resolved is still usable as given.
     let resolved = resolved_path(path).unwrap_or_else(|_| path.to_path_buf());
     lexical_normalize(&resolved)
@@ -147,7 +148,7 @@ pub(super) fn filesystem_name(_path: &Path) -> String {
     "unknown".to_owned()
 }
 
-pub(super) fn discover_repo(path: &Path) -> Result<RepoContext> {
+pub(crate) fn discover_repo(path: &Path) -> Result<RepoContext> {
     let (top_level, common_git_dir) = working_tree_at(path)?;
     let main_worktree = find_main_worktree(&top_level, &common_git_dir);
     let superproject = find_superproject(&main_worktree, &common_git_dir);
@@ -161,7 +162,7 @@ pub(super) fn discover_repo(path: &Path) -> Result<RepoContext> {
 
 /// The top level of the working tree at `path` and its repository's common
 /// git dir, from one git: every command starts here.
-pub(super) fn working_tree_at(path: &Path) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn working_tree_at(path: &Path) -> Result<(PathBuf, PathBuf)> {
     let found = git_path_output(
         path,
         [
@@ -349,9 +350,15 @@ pub(super) fn resolve_commit(repo: &RepoContext, base: &str) -> Result<String> {
 /// the tools simgit exists to serve. It must also stay on the repository's
 /// filesystem, since reflink/clonefile cannot cross volumes; a sibling of the
 /// main working tree satisfies both. `SIMGIT_WORKTREE_ROOT` overrides it.
-pub(super) fn default_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
+pub(crate) fn default_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
     let root = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
-        Some(root) if !root.is_empty() => PathBuf::from(root),
+        // A relative root names a directory from where simgit runs.
+        Some(root) if !root.is_empty() => std::path::absolute(&root).with_context(|| {
+            format!(
+                "resolve SIMGIT_WORKTREE_ROOT {}",
+                Path::new(&root).display()
+            )
+        })?,
         _ => match &repo.superproject {
             // `.modules` is never a branch's directory: Git refuses ref
             // components that start with `.`.
@@ -369,16 +376,13 @@ fn worktree_root_beside(home: &Path) -> Result<PathBuf> {
     let name = home
         .file_name()
         .context("repository has no directory name")?;
-    let parent = home.parent().with_context(|| {
-        format!(
-            "{} has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
-            home.display()
-        )
+    let parent = home.parent().ok_or_else(|| Problem::NoWorktreeRoot {
+        home: home.to_path_buf(),
     })?;
     Ok(parent.join(".simgit").join(name))
 }
 
-pub(super) fn safe_path_component(branch: &str) -> String {
+pub(crate) fn safe_path_component(branch: &str) -> String {
     let mut name = flatten_path_component(branch);
     if name.is_empty() || name == "." || name == ".." {
         name.insert_str(0, "branch-");
@@ -431,7 +435,7 @@ pub(super) fn state_dir(common_git_dir: &Path) -> PathBuf {
 /// the lock would stall every allocation (a network fetch, a large removal,
 /// a reachability check); a Git that skipped half-written registrations
 /// would make it unnecessary.
-pub(super) fn output_retrying_half_written_registration(command: &mut Command) -> Result<Output> {
+pub(crate) fn output_retrying_half_written_registration(command: &mut Command) -> Result<Output> {
     // Untranslated messages: the match below, and callers, read them.
     command.env("LC_ALL", "C");
     let mut backoff = [50, 100].into_iter();
@@ -473,7 +477,7 @@ pub(super) fn run_retrying_half_written_registration(
 /// tree is the one directory a worktree operation cannot remove;
 /// `repo.top_level` is not a substitute, because inside a linked worktree it
 /// *is* the directory being removed.
-pub(super) fn git_common_command(repo: &RepoContext) -> Command {
+pub(crate) fn git_common_command(repo: &RepoContext) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(&repo.main_worktree)
@@ -527,7 +531,7 @@ pub(super) fn run_git_at<const N: usize>(path: &Path, args: [&str; N]) -> Result
     run_command(&mut command, "git")
 }
 
-pub(super) fn git_output_common<const N: usize>(
+pub(crate) fn git_output_common<const N: usize>(
     repo: &RepoContext,
     args: [&str; N],
 ) -> Result<Output> {
@@ -553,7 +557,7 @@ pub(super) fn run_command(command: &mut Command, description: &str) -> Result<()
     }
 }
 
-pub(super) fn git_failure(description: &str, output: &Output) -> anyhow::Error {
+pub(crate) fn git_failure(description: &str, output: &Output) -> anyhow::Error {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let detail = if stderr.trim().is_empty() {

@@ -1,9 +1,10 @@
-use super::hook::remove_dead_fetch_refs;
+use super::error::{Refusal, Refused};
+use super::fetch::remove_dead_fetch_refs;
 use super::locks::remove_dead_pending;
 use super::locks::{lock_present, lock_state, RegistryLock};
 use super::registry::{
     admin_dirs, admin_head, admin_is_ephemeral, list_worktrees, registration_gone, worktree_dirty,
-    worktree_idle, AdminHead,
+    worktree_idle, worktree_path_for_branch, AdminHead,
 };
 use super::remove::{
     admin_holds_uncommitted, head_unreached, registration_holds_uncommitted, teardown_worktree,
@@ -12,54 +13,45 @@ use super::repo::{
     canonical_path, discover_repo, git_common_command, git_failure, git_output_common,
     output_retrying_half_written_registration,
 };
-use super::{cow, emit, overlay, Caller, RepoContext};
+use super::{cow, emit, overlay, RepoContext};
 use anyhow::{bail, Context, Result};
-use clap::Args;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Args, Default)]
+#[derive(Default)]
 pub struct WorktreePrune {
     /// Also delete every cached baseline, including recently used and
     /// still-reachable entries. Fails, to be retried, while an allocation is
     /// using the cache.
-    #[arg(long)]
     pub all: bool,
 }
 
-#[derive(Args, Default)]
+#[derive(Default)]
 pub struct WorktreeGc {
     /// Also allow GC to remove persistent worktrees. Without it, only
     /// ephemeral worktrees are reaped.
-    #[arg(long)]
     pub include_persistent: bool,
 
     /// Only reap worktrees whose branch starts with this prefix.
-    #[arg(long)]
     pub prefix: Option<String>,
 
     /// Reap worktrees idle at least this long (e.g. 90s, 30m, 24h, 7d).
-    #[arg(long, default_value = "24h")]
     pub older_than: String,
 
     /// Reap worktrees with uncommitted changes, discarding those changes.
-    #[arg(long)]
     pub discard_dirty: bool,
 
     /// Delete each reaped worktree's branch.
-    #[arg(long)]
     pub delete_branches: bool,
 
     /// Permit deleting branches that are not merged. Requires
     /// --delete-branches.
-    #[arg(long)]
     pub delete_unmerged: bool,
 
     /// Report what would be reaped without removing anything.
-    #[arg(long)]
     pub dry_run: bool,
 }
 
@@ -472,7 +464,7 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
             reaped.push(entry.path);
             continue;
         }
-        match teardown_worktree(repo, &entry.path, args.discard_dirty, Caller::Cli) {
+        match teardown_worktree(repo, &entry.path, args.discard_dirty) {
             Ok(()) => {
                 if args.delete_branches && entry.branch.is_some() {
                     reaped_branches.push(short.to_owned());
@@ -561,7 +553,8 @@ fn delete_branches_together(
 pub(super) fn delete_local_branch(repo: &RepoContext, branch_ref: &str, force: bool) -> Result<()> {
     let branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref);
     if branch == "main" || branch == "master" {
-        bail!("refusing to delete primary branch '{branch}'");
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::PrimaryBranch { branch }).into());
     }
     delete_branch_unguarded(repo, branch, force)
 }
@@ -583,12 +576,84 @@ pub(super) fn delete_branch_unguarded(repo: &RepoContext, branch: &str, force: b
     // around simgit's safety flag, and never mentions the flag that exists for
     // exactly this. Answer in simgit's terms instead.
     if !force && String::from_utf8_lossy(&output.stderr).contains("not fully merged") {
-        bail!(
-            "branch '{branch}' is not fully merged: deleting it would drop commits\n\
-             merge it first, or delete it with the work by adding --delete-unmerged"
-        );
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::Unmerged { branch }).into());
     }
     Err(git_failure("delete worktree branch", &output))
+}
+
+/// Whether `branch` holds a commit that no other ref reaches: whether no ref
+/// but the branch contains its tip. A symbolic ref to the branch (or to such a
+/// ref) is the branch again and reaches nothing more. Worktrees' `HEAD`s are
+/// not refs, so a detached `HEAD` alone never counts as reaching it.
+pub(crate) fn holds_unreached_commits(repo: &RepoContext, branch: &str) -> Result<bool> {
+    let branch_ref = format!("refs/heads/{branch}");
+    let output = git_output_common(
+        repo,
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "--contains",
+            &branch_ref,
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(git_failure("look for unreached commits", &output));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let refs: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .collect();
+    // The branch and the symbolic refs that lead to it, however indirectly.
+    let mut same = vec![branch_ref.as_str()];
+    while let Some(&(name, _)) = refs
+        .iter()
+        .find(|(name, target)| !same.contains(name) && same.contains(target))
+    {
+        same.push(name);
+    }
+    Ok(refs.iter().all(|(name, _)| same.contains(name)))
+}
+
+/// The commit `branch` points at, or `None` when there is no such branch.
+pub(crate) fn branch_tip(repo: &RepoContext, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}");
+    let output = git_output_common(repo, ["rev-parse", "--verify", "--quiet", &reference])?;
+    match output.status.code() {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )),
+        Some(1) => Ok(None),
+        _ => Err(git_failure("look up branch", &output)),
+    }
+}
+
+/// Delete `branch` when deleting it loses no commit; returns whether it did.
+/// The delete names the tip read before the check, so a commit that lands in
+/// between makes Git refuse it and the branch stays.
+pub(crate) fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result<bool> {
+    if branch == "main" || branch == "master" {
+        let branch = branch.to_owned();
+        return Err(Refused::new(repo, Refusal::PrimaryBranch { branch }).into());
+    }
+    let Some(tip) = branch_tip(repo, branch)? else {
+        return Ok(false);
+    };
+    // `update-ref` does not check worktrees as `branch -d` does, so look here.
+    if holds_unreached_commits(repo, branch)? || worktree_path_for_branch(repo, branch)?.is_some() {
+        return Ok(false);
+    }
+    let reference = format!("refs/heads/{branch}");
+    // Without --no-deref a symbolic branch would take the branch it names.
+    let deleted = git_output_common(repo, ["update-ref", "--no-deref", "-d", &reference, &tip])?;
+    if deleted.status.success() {
+        return Ok(true);
+    }
+    if branch_tip(repo, branch)?.as_deref() != Some(tip.as_str()) {
+        return Ok(false);
+    }
+    Err(git_failure("delete worktree branch", &deleted))
 }
 
 /// Parse a compact duration like `90s`, `30m`, `24h`, `7d`. A bare number is
@@ -618,16 +683,16 @@ fn parse_duration(text: &str) -> Result<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::registry::{list_worktrees, mark_ephemeral, worktree_admin_dir};
-    use crate::commands::worktree::repo::{
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::registry::{list_worktrees, mark_ephemeral, worktree_admin_dir};
+    use crate::worktree::repo::{
         discover_repo, git_failure, git_output_at, git_output_common, resolve_commit, run_git_at,
         state_dir,
     };
-    use crate::commands::worktree::test_support::{
+    use crate::worktree::test_support::{
         add_git_worktree, branch_exists, git, resolve_commit_at, Fixture,
     };
-    use crate::commands::worktree::{cow, overlay};
+    use crate::worktree::{cow, overlay};
     use anyhow::{Context, Result};
     use std::collections::HashSet;
     use std::fs;

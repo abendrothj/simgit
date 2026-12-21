@@ -5,7 +5,7 @@ use super::maintenance::registered_worktree;
 use super::repo::{
     absolute_path, canonical_path, discover_repo, git_failure, git_output_at, git_output_common,
 };
-use super::{overlay, PopulateMode, RepoContext};
+use super::{overlay, Mode, RepoContext, Target};
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -56,7 +56,7 @@ pub(super) fn admin_head(repo: &RepoContext, admin: &Path) -> Result<AdminHead> 
     }
 }
 
-pub(super) fn short_branch(reference: &str) -> &str {
+pub(crate) fn short_branch(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
 }
 
@@ -104,7 +104,8 @@ pub(super) fn lookup_worktree_target(
 }
 
 /// `lookup_worktree_target` against a listing of the registry already made,
-/// so a caller that needs the entry too lists it once.
+/// so a caller that needs the entry too lists it once. The reference is tried
+/// as a path first, then as a branch.
 pub(super) fn lookup_worktree_target_in(
     repo: &RepoContext,
     entries: &[WorktreeEntry],
@@ -113,35 +114,59 @@ pub(super) fn lookup_worktree_target_in(
     let Some(spec) = target else {
         return Ok(TargetLookup::Found(repo.top_level.clone()));
     };
-    let as_path = absolute_path(PathBuf::from(spec))?;
-    let canonical = canonical_path(&as_path);
-    let stray = if as_path.exists() {
-        if is_registered_worktree(repo, entries, &canonical) {
-            return Ok(TargetLookup::Found(canonical));
+    let by_path = lookup_path(repo, entries, &absolute_path(PathBuf::from(spec))?);
+    if matches!(by_path, TargetLookup::Found(_) | TargetLookup::Gone(_)) {
+        return Ok(by_path);
+    }
+    // An unregistered directory must not shadow a branch of the same name.
+    Ok(match (lookup_branch(repo, entries, spec), by_path) {
+        (TargetLookup::Absent(_), TargetLookup::Stray(path)) => TargetLookup::Stray(path),
+        (TargetLookup::Absent(_), _) => TargetLookup::Absent(spec.to_owned()),
+        (by_branch, _) => by_branch,
+    })
+}
+
+/// What `target` names, against a listing of the registry already made.
+pub(super) fn lookup_target(
+    repo: &RepoContext,
+    entries: &[WorktreeEntry],
+    target: &Target,
+) -> TargetLookup {
+    match target {
+        Target::Path(path) => lookup_path(repo, entries, path),
+        Target::Branch(branch) => lookup_branch(repo, entries, branch),
+    }
+}
+
+/// What the absolute `path` is: a registered worktree, live or deleted by
+/// hand, a directory Git no longer registers, or nothing.
+fn lookup_path(repo: &RepoContext, entries: &[WorktreeEntry], path: &Path) -> TargetLookup {
+    let canonical = canonical_path(path);
+    if path.exists() {
+        match is_registered_worktree(repo, entries, &canonical) {
+            true => TargetLookup::Found(canonical),
+            false => TargetLookup::Stray(canonical),
         }
-        // An unregistered directory must not shadow a branch of the same name,
-        // so it is remembered rather than returned here.
-        Some(canonical)
     } else if registration_gone(repo, &canonical)
         && is_registered_worktree(repo, entries, &canonical)
     {
-        return Ok(TargetLookup::Gone(canonical));
+        TargetLookup::Gone(canonical)
     } else {
-        None
-    };
-    if let Some(path) = path_for_branch(entries, spec) {
-        return Ok(if registration_gone(repo, &path) {
-            TargetLookup::Gone(path)
-        } else {
-            TargetLookup::Found(path)
-        });
+        TargetLookup::Absent(path.display().to_string())
     }
-    if let Some(path) = overlay::worktree_for_branch(repo, spec) {
-        return Ok(TargetLookup::Found(path));
+}
+
+/// The worktree `branch` is checked out in, live or deleted by hand.
+fn lookup_branch(repo: &RepoContext, entries: &[WorktreeEntry], branch: &str) -> TargetLookup {
+    if let Some(path) = path_for_branch(entries, branch) {
+        return match registration_gone(repo, &path) {
+            true => TargetLookup::Gone(path),
+            false => TargetLookup::Found(path),
+        };
     }
-    match stray {
-        Some(path) => Ok(TargetLookup::Stray(path)),
-        None => Ok(TargetLookup::Absent(spec.to_owned())),
+    match overlay::worktree_for_branch(repo, branch) {
+        Some(path) => TargetLookup::Found(path),
+        None => TargetLookup::Absent(branch.to_owned()),
     }
 }
 
@@ -161,12 +186,12 @@ fn is_registered_worktree(repo: &RepoContext, entries: &[WorktreeEntry], path: &
 /// Whether a worktree's directory is gone while its registration stays: what
 /// `rm -rf` leaves. An unreadable path is not gone, and neither is an overlay,
 /// which `simgit repair` remounts from the state it keeps elsewhere.
-pub(super) fn registration_gone(repo: &RepoContext, path: &Path) -> bool {
+pub(crate) fn registration_gone(repo: &RepoContext, path: &Path) -> bool {
     matches!(path.try_exists(), Ok(false)) && overlay::state(repo, path).is_none()
 }
 
 /// Find the worktree checked out on `branch`, if any, via Git's registry.
-pub(super) fn worktree_path_for_branch(
+pub(crate) fn worktree_path_for_branch(
     repo: &RepoContext,
     branch: &str,
 ) -> Result<Option<PathBuf>> {
@@ -182,7 +207,7 @@ fn path_for_branch(entries: &[WorktreeEntry], branch: &str) -> Option<PathBuf> {
         .map(|entry| entry.path.clone())
 }
 
-pub(super) fn worktree_description(
+pub(crate) fn worktree_description(
     repo: &RepoContext,
     admins: &HashMap<PathBuf, PathBuf>,
     entry: &WorktreeEntry,
@@ -265,11 +290,11 @@ pub fn list(json_output: bool) -> Result<()> {
 }
 
 /// A linked worktree as reported by `git worktree list --porcelain`.
-pub(super) struct WorktreeEntry {
-    pub(super) path: PathBuf,
-    pub(super) head: Option<String>,
-    pub(super) branch: Option<String>,
-    pub(super) is_main: bool,
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) head: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) is_main: bool,
 }
 
 /// `git worktree list --porcelain -z`, which reads every registration.
@@ -278,7 +303,7 @@ pub(super) fn git_worktree_list(repo: &RepoContext) -> Result<Output> {
     git_output_common(repo, ["worktree", "list", "--porcelain", "-z"])
 }
 
-pub(super) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
+pub(crate) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
     let output = git_worktree_list(repo)?;
     if !output.status.success() {
         return Err(git_failure("git worktree list --porcelain", &output));
@@ -331,12 +356,12 @@ fn parse_worktree_list(stdout: &[u8]) -> Vec<WorktreeEntry> {
     entries
 }
 
-pub(super) fn worktree_admin_dir(worktree: &Path) -> Result<PathBuf> {
+pub(crate) fn worktree_admin_dir(worktree: &Path) -> Result<PathBuf> {
     overlay::live_git_dir(worktree)
         .with_context(|| format!("{} names no git dir", worktree.display()))
 }
 
-pub(super) fn mark_ephemeral(worktree: &Path) -> Result<()> {
+pub(crate) fn mark_ephemeral(worktree: &Path) -> Result<()> {
     let admin = worktree_admin_dir(worktree)?;
     fs::write(admin.join("simgit-ephemeral"), b"").context("write ephemeral marker")?;
     Ok(())
@@ -345,7 +370,7 @@ pub(super) fn mark_ephemeral(worktree: &Path) -> Result<()> {
 /// Record how a worktree was populated, so `list` can answer the question the
 /// whole tool exists for — is this checkout actually sharing disk? — long
 /// after the creating command printed it.
-pub(super) fn mark_mode(worktree: &Path, mode: PopulateMode) -> Result<()> {
+pub(super) fn mark_mode(worktree: &Path, mode: Mode) -> Result<()> {
     let admin = worktree_admin_dir(worktree)?;
     fs::write(admin.join("simgit-mode"), mode.label()).context("write mode marker")?;
     Ok(())
@@ -354,7 +379,7 @@ pub(super) fn mark_mode(worktree: &Path, mode: PopulateMode) -> Result<()> {
 /// Every registration's admin dir, keyed by the worktree its `gitdir` names.
 /// Read once, so listing spawns no `git` per worktree; an entry that cannot be
 /// read is left out, and `listed` finds that worktree's admin dir as before.
-pub(super) fn admin_dirs(repo: &RepoContext) -> HashMap<PathBuf, PathBuf> {
+pub(crate) fn admin_dirs(repo: &RepoContext) -> HashMap<PathBuf, PathBuf> {
     let mut admins = HashMap::new();
     let Ok(entries) = fs::read_dir(repo.common_git_dir.join("worktrees")) else {
         return admins;
@@ -390,7 +415,7 @@ fn listed(repo: &RepoContext, admins: &HashMap<PathBuf, PathBuf>, worktree: &Pat
         };
     };
     let mode = if overlay::read_state(&admin).is_some() {
-        Some(PopulateMode::Overlay.label().to_owned())
+        Some(Mode::Overlay.label().to_owned())
     } else {
         fs::read_to_string(admin.join("simgit-mode"))
             .ok()
@@ -453,7 +478,7 @@ pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<serde_json::Val
     stale
 }
 
-pub(super) fn worktree_dirty(worktree: &Path) -> Result<bool> {
+pub(crate) fn worktree_dirty(worktree: &Path) -> Result<bool> {
     // Untracked files count whatever `status.showUntrackedFiles` says: an
     // overlay's teardown deletes them itself.
     let output = git_output_at(
@@ -469,11 +494,10 @@ pub(super) fn worktree_dirty(worktree: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::remove::teardown_worktree;
-    use crate::commands::worktree::repo::{canonical_path, discover_repo, resolve_commit};
-    use crate::commands::worktree::test_support::{add_git_worktree, Fixture};
-    use crate::commands::worktree::Caller;
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::remove::teardown_worktree;
+    use crate::worktree::repo::{canonical_path, discover_repo, resolve_commit};
+    use crate::worktree::test_support::{add_git_worktree, Fixture};
     use anyhow::Result;
     use std::fs;
 
@@ -544,7 +568,7 @@ mod tests {
             _ => panic!("a registered worktree must resolve as found"),
         }
 
-        teardown_worktree(&repo, &target, false, Caller::Cli)?;
+        teardown_worktree(&repo, &target, false)?;
         fs::create_dir_all(&target)?;
 
         match lookup_worktree_target(&repo, Some(&spec))? {

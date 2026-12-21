@@ -131,9 +131,9 @@ fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::cow;
-    use crate::commands::worktree::repo::{discover_repo, resolve_commit, run_command};
-    use crate::commands::worktree::test_support::Fixture;
+    use crate::worktree::cow;
+    use crate::worktree::repo::{discover_repo, resolve_commit, run_command};
+    use crate::worktree::test_support::Fixture;
     use anyhow::{Context, Result};
     use std::fs;
     use std::process::Command;
