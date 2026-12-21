@@ -1,16 +1,20 @@
 //! `remove` and teardown, including registrations whose directory is gone.
 
-use super::error::{Error, Problem, Refusal, Refused, Step};
-use super::locks::{ensure_unlocked, unfinished, unfinished_worktree, RegistryLock, WorktreeLock};
-use super::maintenance::{delete_local_branch, drop_branch_if_reached};
+use super::error::{Error, LockHolder, Problem, Refusal, Refused, Step};
+use super::locks::{
+    ensure_unlocked, lock_holder, unfinished, unfinished_worktree, BranchClaim, RegistryLock,
+    WorktreeLock,
+};
+use super::maintenance::{delete_local_branch, drop_branch_if_reached, holds_unreached_commits};
 use super::registry::{
     admin_head, git_at_admin, list_worktrees, lookup_target, lookup_worktree_target_in,
     registration_gone, short_branch, spec_is_path, worktree_dirty, AdminHead, TargetLookup,
     WorktreeEntry,
 };
 use super::repo::{
-    default_worktree_path, git_common_command, git_failure, git_output_at, git_output_common,
-    git_path_output, run_command, run_git_at, run_retrying_half_written_registration,
+    canonical_path, default_worktree_path, git_common_command, git_failure, git_output_at,
+    git_output_common, git_path_output, run_command, run_git_at,
+    run_retrying_half_written_registration,
 };
 use super::{overlay, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
@@ -435,6 +439,159 @@ impl Repo {
         })()
         .map_err(Error::new)
     }
+
+    /// Remove a worktree and, with `BranchOrigin::Created`, its branch, only
+    /// when that loses nothing: the worktree is clean, unlocked and still on
+    /// that branch, and the branch holds no commit another ref does not reach.
+    /// Otherwise everything is kept and `Kept` says why. It never discards.
+    pub fn remove_if_unchanged(
+        &self,
+        worktree: &Path,
+        branch: BranchOrigin,
+    ) -> crate::worktree::Result<Outcome> {
+        (|| {
+            let repo = self.context();
+            if !worktree.is_absolute() {
+                bail!("the worktree path must be absolute: {}", worktree.display());
+            }
+            let target = canonical_path(worktree);
+            let entry = list_worktrees(repo)?
+                .into_iter()
+                .find(|entry| canonical_path(&entry.path) == target);
+            let Some(entry) = entry else {
+                if target.exists() {
+                    // Empty, as a half-finished teardown leaves it, it is
+                    // absent; with anything in it, refused.
+                    remove_stray(repo, &target, &RemoveOptions::default())?;
+                }
+                return Ok(Outcome::AlreadyAbsent);
+            };
+            if entry.is_main {
+                let refusal = Refusal::MainCheckout { path: target };
+                return Err(Refused::new(repo, refusal).into());
+            }
+            remove_entry_if_unchanged(repo, &entry, &branch)
+        })()
+        .map_err(Error::new)
+    }
+}
+
+/// `remove_if_unchanged` for `found`, a linked worktree from a listing made
+/// before the branch claim: the hook finds its own by branch.
+pub(crate) fn remove_entry_if_unchanged(
+    repo: &RepoContext,
+    found: &WorktreeEntry,
+    origin: &BranchOrigin,
+) -> Result<Outcome> {
+    let switched = |entry: &WorktreeEntry| {
+        let branch = entry.branch.as_deref().map(short_branch);
+        Outcome::Kept(Kept::Switched {
+            to: branch.map(str::to_owned),
+        })
+    };
+    let current = found.branch.as_deref().map(short_branch);
+    let claimed = match origin {
+        BranchOrigin::Created(branch) if current != Some(branch.as_str()) => {
+            return Ok(switched(found))
+        }
+        BranchOrigin::Created(branch) => Some(branch.as_str()),
+        BranchOrigin::Existing => current,
+    };
+    // Held to the end, and the lookup repeated under it: two concurrent
+    // `git worktree remove` calls on one worktree both fail and leave its
+    // branch behind; the hook's WorktreeCreate and WorktreeRemove take it too.
+    let _claim = claimed
+        .map(|branch| BranchClaim::acquire_blocking(repo, branch))
+        .transpose()?;
+    let wanted = canonical_path(&found.path);
+    let Some(entry) = list_worktrees(repo)?
+        .into_iter()
+        .find(|entry| canonical_path(&entry.path) == wanted)
+    else {
+        return Ok(Outcome::AlreadyAbsent);
+    };
+    if entry.branch != found.branch {
+        return Ok(switched(&entry));
+    }
+    let present = entry.path.exists();
+    if present {
+        if worktree_dirty(&entry.path)? {
+            return Ok(Outcome::Kept(Kept::Uncommitted));
+        }
+    } else if !registration_gone(repo, &entry.path) {
+        return Ok(Outcome::Kept(Kept::Unmounted));
+    }
+    let (lock, holder) = lock_holder(repo, &entry.path)?;
+    if let Some(holder) = holder {
+        let unfinished = unfinished(&lock);
+        return Ok(Outcome::Kept(Kept::Locked { holder, unfinished }));
+    }
+    if !present {
+        // Deleted by hand: drop its own registration, which never discards
+        // what the registration holds.
+        drop_deleted_registration(repo, &entry, Step::Remove)?;
+    }
+    let BranchOrigin::Created(branch) = origin else {
+        if present {
+            teardown_worktree(repo, &entry.path, false)?;
+        }
+        return Ok(Outcome::Removed {
+            branch_deleted: false,
+        });
+    };
+    if holds_unreached_commits(repo, branch)? {
+        let branch = branch.clone();
+        return Ok(Outcome::Kept(Kept::UnreachedCommits { branch }));
+    }
+    if present {
+        teardown_worktree(repo, &entry.path, false)?;
+    }
+    Ok(Outcome::Removed {
+        branch_deleted: drop_branch_if_reached(repo, branch)?,
+    })
+}
+
+/// Who made a worktree's branch, which `Repo::remove_if_unchanged` may
+/// delete only when its caller made it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BranchOrigin {
+    /// The caller created this branch with the worktree (`Added::branch`).
+    Created(String),
+    /// The branch was there before, or the worktree is detached: never deleted.
+    Existing,
+}
+
+/// What `Repo::remove_if_unchanged` did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Outcome {
+    Removed {
+        branch_deleted: bool,
+    },
+    Kept(Kept),
+    /// No worktree is registered at the path.
+    AlreadyAbsent,
+}
+
+/// Why `Repo::remove_if_unchanged` kept a worktree and its branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Kept {
+    /// It has uncommitted changes, or was never populated.
+    Uncommitted,
+    /// The created branch holds commits no other ref reaches. A worktree
+    /// deleted by hand still has its registration dropped: that loses nothing.
+    UnreachedCommits { branch: String },
+    /// As `Refusal::Locked`: `unfinished` when an allocation was killed
+    /// before it populated the worktree.
+    Locked {
+        holder: LockHolder,
+        unfinished: bool,
+    },
+    /// It is not on the created branch, or changed branch during the call.
+    Switched { to: Option<String> },
+    /// An overlay worktree whose directory is not mounted.
+    Unmounted,
 }
 
 /// `remove` for the CLI's reference: a path relative to where it runs, else a
@@ -909,6 +1066,128 @@ mod tests {
             .remove(&Target::Path(PathBuf::from("relative")), &keep)
             .unwrap_err();
         assert!(error.to_string().contains("absolute"), "{error}");
+        Ok(())
+    }
+
+    fn created(branch: &str) -> BranchOrigin {
+        BranchOrigin::Created(branch.to_owned())
+    }
+
+    #[test]
+    fn remove_if_unchanged_removes_only_what_loses_nothing() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let root = || fixture.root.clone();
+
+        // Clean: the worktree goes, and the branch it was created with.
+        let path = new_branch(&repo, root(), "clean")?;
+        let outcome = repo.remove_if_unchanged(&path, created("clean"))?;
+        assert_eq!(
+            outcome,
+            Outcome::Removed {
+                branch_deleted: true
+            }
+        );
+        assert!(!path.exists());
+        assert!(!branch_exists(context, "clean")?);
+        let again = repo.remove_if_unchanged(&path, created("clean"))?;
+        assert_eq!(again, Outcome::AlreadyAbsent);
+
+        // Uncommitted: nothing touched, nothing committed.
+        let path = new_branch(&repo, root(), "dirty")?;
+        fs::write(path.join("work.txt"), "work")?;
+        let tip = resolve_commit(context, "refs/heads/dirty")?;
+        let outcome = repo.remove_if_unchanged(&path, created("dirty"))?;
+        assert_eq!(outcome, Outcome::Kept(Kept::Uncommitted));
+        assert_eq!(fs::read_to_string(path.join("work.txt"))?, "work");
+        assert_eq!(resolve_commit(context, "refs/heads/dirty")?, tip);
+
+        // A commit of its own keeps both.
+        let path = new_branch(&repo, root(), "ahead")?;
+        commit_in(&path)?;
+        let outcome = repo.remove_if_unchanged(&path, created("ahead"))?;
+        let branch = "ahead".to_owned();
+        assert_eq!(outcome, Outcome::Kept(Kept::UnreachedCommits { branch }));
+        assert!(path.join("work.txt").is_file());
+        assert!(branch_exists(context, "ahead")?);
+
+        // Existing: the worktree goes; the branch stays, and its commit with it.
+        let path = new_branch(&repo, root(), "existing")?;
+        commit_in(&path)?;
+        let outcome = repo.remove_if_unchanged(&path, BranchOrigin::Existing)?;
+        assert_eq!(
+            outcome,
+            Outcome::Removed {
+                branch_deleted: false
+            }
+        );
+        assert!(!path.exists());
+        assert!(branch_exists(context, "existing")?);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_if_unchanged_keeps_a_locked_or_switched_worktree() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let root = || fixture.root.clone();
+
+        let path = new_branch(&repo, root(), "locked")?;
+        let quoted = path.to_str().expect("UTF-8 path");
+        git(
+            &fixture.repo,
+            ["worktree", "lock", "--reason", "busy", quoted],
+        )?;
+        let outcome = repo.remove_if_unchanged(&path, created("locked"))?;
+        let holder = LockHolder::Git {
+            reason: Some("busy".into()),
+        };
+        let unfinished = false;
+        assert_eq!(outcome, Outcome::Kept(Kept::Locked { holder, unfinished }));
+        assert!(path.is_dir());
+        assert!(branch_exists(context, "locked")?);
+
+        // Switched to a branch it did not create, which loses nothing if
+        // deleted: still never deleted.
+        let path = new_branch(&repo, root(), "made")?;
+        git(&path, ["switch", "-q", "-c", "other"])?;
+        let outcome = repo.remove_if_unchanged(&path, created("made"))?;
+        let to = Some("other".to_owned());
+        assert_eq!(outcome, Outcome::Kept(Kept::Switched { to }));
+        assert!(path.is_dir());
+        assert!(branch_exists(context, "other")? && branch_exists(context, "made")?);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_if_unchanged_refuses_what_is_not_a_linked_worktree() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let existing = || BranchOrigin::Existing;
+
+        let relative = repo.remove_if_unchanged(Path::new("wt"), existing());
+        assert!(relative
+            .unwrap_err()
+            .to_string()
+            .contains("must be absolute"));
+        let main = repo
+            .remove_if_unchanged(&fixture.repo, existing())
+            .unwrap_err();
+        assert!(
+            matches!(main.refusal(), Some(Refusal::MainCheckout { .. })),
+            "{main}"
+        );
+        let stray = fixture.root.join("stray");
+        fs::create_dir(&stray)?;
+        fs::write(stray.join("file"), "keep")?;
+        let error = repo.remove_if_unchanged(&stray, existing()).unwrap_err();
+        assert!(
+            matches!(error.refusal(), Some(Refusal::NotAWorktree { .. })),
+            "{error}"
+        );
+        assert!(stray.join("file").is_file());
         Ok(())
     }
 

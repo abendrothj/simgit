@@ -61,8 +61,8 @@ pub mod cli;
 mod worktree;
 
 pub use worktree::{
-    AddOptions, Added, BranchDeletion, Checkout, Claim, Error, LockHolder, Mode, NewBranch,
-    Refusal, RemoveOptions, Removed, Repo, Result, Target, Warning,
+    AddOptions, Added, BranchDeletion, BranchOrigin, Checkout, Claim, Error, Kept, LockHolder,
+    Mode, NewBranch, Outcome, Refusal, RemoveOptions, Removed, Repo, Result, Target, Warning,
 };
 
 #[cfg(feature = "cli")]

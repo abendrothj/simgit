@@ -26,6 +26,24 @@ pub(super) fn worktree_lock_path(repo: &RepoContext, target: &Path) -> Result<Pa
 /// lock state is not permission to tear anything down. Returns the lock's
 /// path, which for a linked worktree lies in its registration.
 pub(crate) fn ensure_unlocked(repo: &RepoContext, target: &Path) -> Result<PathBuf> {
+    let (path, holder) = lock_holder(repo, target)?;
+    let Some(holder) = holder else {
+        return Ok(path);
+    };
+    let locked = Refusal::Locked {
+        path: target.to_path_buf(),
+        holder,
+        unfinished: unfinished(&path),
+    };
+    Err(Refused::new(repo, locked).into())
+}
+
+/// The path of `target`'s lock, and who holds it if anyone. A lock that
+/// cannot be found or read is an error.
+pub(crate) fn lock_holder(
+    repo: &RepoContext,
+    target: &Path,
+) -> Result<(PathBuf, Option<LockHolder>)> {
     let path = worktree_lock_path(repo, target).map_err(|cause| {
         anyhow::anyhow!(
             "cannot tell whether {} is locked: {cause:#}",
@@ -33,7 +51,7 @@ pub(crate) fn ensure_unlocked(repo: &RepoContext, target: &Path) -> Result<PathB
         )
     })?;
     if !lock_present(&path) {
-        return Ok(path);
+        return Ok((path, None));
     }
     let holder = match fs::read_to_string(&path) {
         Ok(contents) if !is_simgit_lock(&contents) => LockHolder::Git {
@@ -49,12 +67,7 @@ pub(crate) fn ensure_unlocked(repo: &RepoContext, target: &Path) -> Result<PathB
         }
         Err(error) => return Err(unreadable_lock(repo, &path, &error)),
     };
-    let locked = Refusal::Locked {
-        path: target.to_path_buf(),
-        holder,
-        unfinished: unfinished(&path),
-    };
-    Err(Refused::new(repo, locked).into())
+    Ok((path, Some(holder)))
 }
 
 /// Whether the linked worktree whose lock is `lock` was never populated. Every

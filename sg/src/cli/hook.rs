@@ -2,16 +2,19 @@
 
 use super::launch::{resolve_registered, Resolved};
 use crate::worktree::add::release_allocation_lock;
+use crate::worktree::error::{Refusal, Refused};
 use crate::worktree::fetch::fetch_change;
 use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
-use crate::worktree::maintenance::{drop_branch_if_reached, holds_unreached_commits};
-use crate::worktree::registry::{list_worktrees, registration_gone, worktree_dirty, WorktreeEntry};
-use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
+use crate::worktree::maintenance::drop_branch_if_reached;
+use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry};
+use crate::worktree::remove::{
+    drop_deleted_registration, remove_entry_if_unchanged, teardown_worktree,
+};
 use crate::worktree::repo::{
     canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
     safe_path_component,
 };
-use crate::worktree::{RepoContext, Step, WorktreeAdd};
+use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, Step, WorktreeAdd};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
 use std::io::Read;
@@ -421,52 +424,41 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         Some(1) => return Ok(()),
         _ => return Err(git_failure("look up branch", &exists)),
     }
-    let checked_out = |repo: &RepoContext| -> Result<Option<WorktreeEntry>> {
-        Ok(list_worktrees(repo)?
-            .into_iter()
-            .find(|entry| !entry.is_main && entry.branch.as_deref() == Some(reference.as_str())))
-    };
     // No worktree on the branch (switched away, or already removed): leave all.
-    if checked_out(&repo)?.is_none() {
-        return Ok(());
-    }
-    // Held to the end, and the lookup repeated under it: two concurrent
-    // `git worktree remove` calls on one worktree both fail and leave its
-    // branch behind; WorktreeCreate and WorktreeRemove take the same claim.
-    let _claim = BranchClaim::acquire_blocking(&repo, &branch)?;
-    let Some(entry) = checked_out(&repo)? else {
+    let Some(entry) = list_worktrees(&repo)?
+        .into_iter()
+        .find(|entry| !entry.is_main && entry.branch.as_deref() == Some(reference.as_str()))
+    else {
         return Ok(());
     };
-    let present = entry.path.exists();
-    if present {
-        if worktree_dirty(&entry.path)? {
+    match remove_entry_if_unchanged(&repo, &entry, &BranchOrigin::Created(branch))? {
+        Outcome::Kept(Kept::Uncommitted) => {
             bail!(
                 "{} has uncommitted changes; keeping it",
                 entry.path.display()
-            );
+            )
         }
-        ensure_unlocked(&repo, &entry.path)?;
-    } else if registration_gone(&repo, &entry.path) {
-        // Deleted by hand: drop its own registration, as WorktreeRemove does,
-        // and no other; a refusal is reported like any other and keeps it.
-        drop_deleted_registration(&repo, &entry, Step::Remove)?;
-    } else {
-        // An overlay worktree whose directory is not mounted: nothing to clean up.
-        return Ok(());
+        Outcome::Kept(Kept::UnreachedCommits { branch }) => {
+            bail!("{branch} holds unpushed commits; keeping it")
+        }
+        Outcome::Kept(Kept::Locked { holder, unfinished }) => {
+            let path = entry.path;
+            let refusal = Refusal::Locked {
+                path,
+                holder,
+                unfinished,
+            };
+            Err(Refused::new(&repo, refusal).into())
+        }
+        // Removed, or nothing of this subagent's is left to clean up.
+        _ => Ok(()),
     }
-    if holds_unreached_commits(&repo, &branch)? {
-        bail!("{branch} holds unpushed commits; keeping it");
-    }
-    if present {
-        teardown_worktree(&repo, &entry.path, false)?;
-    }
-    drop_branch_if_reached(&repo, &branch)?;
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worktree::maintenance::holds_unreached_commits;
     use std::process::Command;
 
     // Git's own messages can span lines (on Linux, "Stopping at filesystem

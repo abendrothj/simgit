@@ -29,7 +29,7 @@ pub use error::{Claim, Error, LockHolder, Refusal, Result};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
-pub use remove::{BranchDeletion, RemoveOptions, Removed, Target};
+pub use remove::{BranchDeletion, BranchOrigin, Kept, Outcome, RemoveOptions, Removed, Target};
 
 /// What `run` and the hook ask for: the branch's worktree, reused or created
 /// with these settings. `Repo::reuse_or_add` replaces it.
