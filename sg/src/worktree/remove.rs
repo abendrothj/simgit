@@ -1062,8 +1062,8 @@ mod tests {
             &Target::Branch("alias".into()),
             &deleting(BranchDeletion::NoCommitLost),
         )?;
-        assert!(branch_exists(repo.context(), "topic")?);
-        assert!(!branch_exists(repo.context(), "alias")?);
+        assert!(branch_exists(repo.context()?, "topic")?);
+        assert!(!branch_exists(repo.context()?, "alias")?);
         Ok(())
     }
 
@@ -1118,7 +1118,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
         let path = new_branch(&repo, fixture.root.clone(), "mounted")?;
-        let overlay_dir = overlay::root(&repo.context().common_git_dir).join("saved");
+        let overlay_dir = overlay::root(&repo.context()?.common_git_dir).join("saved");
         fs::create_dir_all(overlay_dir.join("upper"))?;
         fs::write(overlay_dir.join("upper/work.txt"), "unstaged")?;
         overlay::write_marker(
