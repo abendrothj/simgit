@@ -50,10 +50,17 @@ pub(crate) fn lock_holder(
             target.display()
         )
     })?;
-    if !lock_present(&path) {
-        return Ok((path, None));
+    let holder = holder_at(repo, &path)?;
+    Ok((path, holder))
+}
+
+/// Who holds the lock at `path`, `None` when there is none. A lock that is
+/// there but cannot be read is an error.
+pub(super) fn holder_at(repo: &RepoContext, path: &Path) -> Result<Option<LockHolder>> {
+    if !lock_present(path) {
+        return Ok(None);
     }
-    let holder = match fs::read_to_string(&path) {
+    let holder = match fs::read_to_string(path) {
         Ok(contents) if !is_simgit_lock(&contents) => LockHolder::Git {
             reason: Some(contents.trim().to_owned()).filter(|reason| !reason.is_empty()),
         },
@@ -65,9 +72,9 @@ pub(crate) fn lock_holder(
                 alive: pid.is_some_and(process_alive),
             }
         }
-        Err(error) => return Err(unreadable_lock(repo, &path, &error)),
+        Err(error) => return Err(unreadable_lock(repo, path, &error)),
     };
-    Ok((path, Some(holder)))
+    Ok(Some(holder))
 }
 
 /// Whether the linked worktree whose lock is `lock` was never populated. Every
@@ -147,13 +154,6 @@ pub(super) fn allocation_lock_reason() -> String {
 /// something simgit cannot see, such as a worktree on removable media.
 fn is_simgit_lock(contents: &str) -> bool {
     contents.starts_with("simgit:")
-}
-
-/// Whether the lock file at `path` is one a live simgit process holds.
-pub(crate) fn held_by_live_simgit(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|contents| {
-        is_simgit_lock(&contents) && lock_owner_pid(&contents).is_some_and(process_alive)
-    })
 }
 
 /// A Git lock's reason as a message suffix, empty when it was set without one.

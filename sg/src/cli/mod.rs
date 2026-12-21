@@ -64,7 +64,7 @@ mod render;
 pub mod update;
 
 use crate::worktree::remove::remove_reference;
-use crate::worktree::{emit, Repo};
+use crate::worktree::{emit, LockHolder, Mode, Repo, Worktree};
 use clap::{Parser, Subcommand};
 use render::Wording;
 use serde_json::json;
@@ -209,6 +209,74 @@ fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
 }
 
 /// `simgit remove`: remove the worktree and print what went.
+fn list(json: bool) -> anyhow::Result<()> {
+    let worktrees = Repo::discover(&std::env::current_dir()?)?.list()?;
+    if !json {
+        for worktree in &worktrees {
+            println!("{}", describe(worktree));
+        }
+        return Ok(());
+    }
+    let entries: Vec<_> = worktrees.iter().map(listed).collect();
+    println!("{}", serde_json::to_string_pretty(&entries)?);
+    Ok(())
+}
+
+/// One `list` line, also the picker's: branch, path, persistence and lock,
+/// mode. Mode is appended, not inserted: existing scripts read fields 1-3.
+fn describe(worktree: &Worktree) -> String {
+    let branch = worktree.branch.as_deref().unwrap_or("(detached)");
+    let persistence = match worktree.ephemeral {
+        true => "ephemeral",
+        false => "persistent",
+    };
+    let locked = if worktree.lock.is_some() {
+        " locked"
+    } else {
+        ""
+    };
+    let mode = worktree.mode.map_or("-", Mode::label);
+    format!(
+        "{branch}\t{}\t{persistence}{locked}\t{mode}",
+        worktree.path.to_string_lossy().escape_debug()
+    )
+}
+
+/// One `list --json` entry: Git's porcelain fields, then simgit's.
+fn listed(worktree: &Worktree) -> serde_json::Value {
+    let mut entry = serde_json::Map::new();
+    let path = worktree.path.display().to_string();
+    entry.insert("worktree".into(), json!(path));
+    if let Some(head) = &worktree.head {
+        entry.insert("HEAD".into(), json!(head));
+    }
+    match &worktree.branch {
+        Some(branch) => entry.insert("branch".into(), json!(format!("refs/heads/{branch}"))),
+        None if worktree.bare => entry.insert("bare".into(), json!(true)),
+        None => entry.insert("detached".into(), json!(true)),
+    };
+    if let Some(lock) = &worktree.lock {
+        // Git's words for a lock it reports, `true` when it gives none. A lock
+        // Git does not see (the main checkout's, an unreadable one) is simgit's.
+        let locked = match (&lock.reason, &lock.holder) {
+            (Some(reason), _) => json!(reason),
+            (None, Some(LockHolder::Git { .. })) => json!(true),
+            (None, _) => json!("simgit: workspace in use"),
+        };
+        entry.insert("locked".into(), locked);
+    }
+    if let Some(reason) = &worktree.prunable {
+        let prunable = match reason.is_empty() {
+            true => json!(true),
+            false => json!(reason),
+        };
+        entry.insert("prunable".into(), prunable);
+    }
+    entry.insert("ephemeral".into(), json!(worktree.ephemeral));
+    entry.insert("mode".into(), json!(worktree.mode.map(Mode::label)));
+    serde_json::Value::Object(entry)
+}
+
 fn remove(args: args::RemoveArgs, json: bool) -> anyhow::Result<()> {
     let options = args.options()?;
     let repo = Repo::discover(&std::env::current_dir()?)?;
@@ -273,7 +341,7 @@ fn run() -> std::result::Result<(), String> {
     let result = match cli.command {
         Commands::Doctor => crate::worktree::doctor(json),
         Commands::Add(args) => add(args, json),
-        Commands::List => crate::worktree::list(json),
+        Commands::List => list(json),
         Commands::Remove(args) => remove(args, json),
         Commands::Run(args) => launch::run_in_worktree(args, json),
         Commands::Unlock(args) => crate::worktree::unlock(args.into(), json),

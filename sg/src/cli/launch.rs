@@ -5,11 +5,10 @@ use crate::worktree::add::{
     check_creation_args, create_worktree, refuse_occupied, refuse_sparse_overlay,
     select_populate_mode, CreatedWorktree,
 };
-use crate::worktree::locks::held_by_live_simgit;
 use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
 use crate::worktree::registry::{
-    admin_dirs, list_worktrees, mark_ephemeral, registration_gone, short_branch,
-    worktree_admin_dir, worktree_description, WorktreeEntry,
+    list_in, list_worktrees, mark_ephemeral, registration_gone, short_branch, worktree_admin_dir,
+    WorktreeEntry,
 };
 use crate::worktree::remove::{
     deleted_worktree_settings, drop_deleted_registration, remove_file_if_present,
@@ -19,7 +18,7 @@ use crate::worktree::repo::{
     working_tree_at,
 };
 use crate::worktree::{overlay, shell_quote, RepoContext, Step, WorktreeAdd};
-use crate::worktree::{AddOptions, Checkout, NewBranch};
+use crate::worktree::{AddOptions, Checkout, Lock, LockHolder, NewBranch, Worktree};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -548,31 +547,29 @@ fn pick_worktree(
             "workspace selection requires a terminal; pass a branch: simgit run <branch> -- <command>"
         );
     }
-    let entries = list_worktrees(repo)?;
+    let entries = list_in(repo)?;
     if entries.is_empty() {
         bail!("no workspaces found; create one with simgit run <branch> -- <command>");
     }
     eprintln!("Choose a workspace:");
-    let admins = admin_dirs(repo);
-    // The registry was read once above; an overlay's directory is remountable,
-    // and a live simgit process's lock means it is populating the directory.
-    let missing = |entry: &WorktreeEntry| {
-        matches!(entry.path.try_exists(), Ok(false))
-            && admins.get(&canonical_path(&entry.path)).map_or_else(
-                || registration_gone(repo, &entry.path),
-                |admin| {
-                    overlay::read_state(admin).is_none()
-                        && !held_by_live_simgit(&admin.join("locked"))
-                },
-            )
+    // An overlay's directory is remountable (not `gone`), and a live simgit
+    // process's lock means it is populating the directory.
+    let missing = |entry: &Worktree| {
+        let populating = matches!(
+            entry.lock,
+            Some(Lock {
+                holder: Some(LockHolder::Simgit {
+                    pid: Some(_),
+                    alive: true
+                }),
+                ..
+            })
+        );
+        entry.gone && !populating
     };
     for (index, entry) in entries.iter().enumerate() {
         let marker = if missing(entry) { " [missing]" } else { "" };
-        eprintln!(
-            "  {}. {}{marker}",
-            index + 1,
-            worktree_description(repo, &admins, entry)
-        );
+        eprintln!("  {}. {}{marker}", index + 1, super::describe(entry));
     }
     loop {
         eprint!("Workspace [1-{}], or q to cancel: ", entries.len());
@@ -587,7 +584,7 @@ fn pick_worktree(
         if let Ok(number) = answer.trim().parse::<usize>() {
             if (1..=entries.len()).contains(&number) {
                 let entry = &entries[number - 1];
-                let branch = entry.branch.as_deref().map(|r| short_branch(r).to_owned());
+                let branch = entry.branch.clone();
                 check_reuse(cwd, &template, branch.as_deref(), &entry.path)?;
                 // A workspace that is in use cannot be launched into, but an
                 // unavailable choice is no reason to abandon the prompt: say
@@ -603,7 +600,13 @@ fn pick_worktree(
                             Some(name) => Some(BranchClaim::acquire(repo, name)?),
                             None => None,
                         };
-                        reattach(repo, cwd, entry, &template, claim).map(Resolved::Created)
+                        let registered = WorktreeEntry {
+                            path: entry.path.clone(),
+                            head: entry.head.clone(),
+                            branch: branch.as_ref().map(|name| format!("refs/heads/{name}")),
+                            is_main: entry.main,
+                        };
+                        reattach(repo, cwd, &registered, &template, claim).map(Resolved::Created)
                     });
                 match chosen {
                     Ok(resolved) => return Ok((branch, resolved)),
