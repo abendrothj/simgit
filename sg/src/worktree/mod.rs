@@ -31,31 +31,7 @@ pub use locks::{Unlocked, WorktreeLock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::{Lock, Worktree};
 pub use remove::{BranchDeletion, BranchOrigin, Kept, Outcome, RemoveOptions, Removed, Target};
-
-/// What `run` and the hook ask for: the branch's worktree, reused or created
-/// with these settings. `Repo::reuse_or_add` replaces it.
-pub(crate) struct WorktreeAdd {
-    /// The branch, reused, attached or created; `None` lets `run` pick a
-    /// worktree.
-    pub branch: Option<String>,
-
-    /// Worktree path, relative to the directory `run` started in. Defaults to
-    /// a slug of the branch under `../.simgit/<repo>/`.
-    pub path: Option<PathBuf>,
-
-    /// Check out only these directories (Git cone-mode sparse checkout).
-    /// Repeatable. Cuts the worktree's metadata cost proportionally.
-    pub sparse: Vec<String>,
-
-    /// Commit-ish to start from. Defaults to HEAD.
-    pub base: Option<String>,
-
-    /// Fail instead of using a normal Git checkout when CoW is unavailable.
-    pub require_cow: bool,
-
-    /// Mark the worktree as ephemeral so `gc` can reap it automatically.
-    pub ephemeral: bool,
-}
+pub use reuse::{ReuseOptions, Workspace};
 
 /// A Git repository, found from a directory inside it: its main checkout, a
 /// linked worktree, or a submodule.

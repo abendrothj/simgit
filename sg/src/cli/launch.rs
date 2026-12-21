@@ -1,24 +1,18 @@
 //! Command launch and workspace selection, independent of the chosen agent.
 
 use super::render::{links, Wording};
-use crate::worktree::locks::{
-    ensure_unlocked, lock_worktree, refuse_unfinished, BranchClaim, WorktreeLock,
-};
-use crate::worktree::registry::{list_in, mark_ephemeral, worktree_admin_dir, WorktreeEntry};
-use crate::worktree::remove::remove_file_if_present;
-use crate::worktree::repo::{discover_repo, working_tree_at};
-use crate::worktree::reuse::{
-    check_reuse, reattach, refuse_persistence_on_main, resolve_branch_worktree, Resolved,
-};
-use crate::worktree::{overlay, shell_quote, RepoContext, WorktreeAdd};
-use crate::worktree::{Lock, LockHolder, Worktree};
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
+use crate::worktree::registry::{list_in, WorktreeEntry};
+use crate::worktree::reuse::{check_reuse, hold, reattach, refuse_lifetime_on_main, Resolved};
+use crate::worktree::{shell_quote, RepoContext};
+use crate::worktree::{Lock, LockHolder, Repo, ReuseOptions, Workspace, Worktree};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use std::ffi::{c_int, OsString};
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -64,61 +58,44 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
         bail!("--json is not supported with `run` because command output is streamed");
     }
     let cwd = std::env::current_dir()?;
-    let repo = discover_repo(&cwd)?;
-    let template = WorktreeAdd {
-        branch: args.branch,
-        path: args.path,
-        sparse: args.sparse,
+    let repo = Repo::discover(&cwd)?;
+    let options = ReuseOptions {
+        path: args.path.map(|path| cwd.join(path)),
         base: args.base,
+        sparse: args.sparse,
         require_cow: args.require_cow,
-        ephemeral: args.ephemeral,
+        ephemeral: match (args.ephemeral, args.persistent) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
     };
-    let marking = args.ephemeral || args.persistent;
-    let (branch, resolved) = match template.branch.clone() {
+    // A launcher killed outright leaves its lock in place; `simgit unlock`
+    // clears it, and refuses while the recorded launcher process is still alive.
+    let (branch, workspace) = match args.branch {
         Some(branch) => {
-            let claim = BranchClaim::acquire(&repo, &branch)?;
-            let resolved = resolve_branch_worktree(&repo, &cwd, template, claim)?;
-            (Some(branch), resolved)
+            let workspace = repo.reuse_or_add(&branch, &options)?;
+            (Some(branch), workspace)
         }
         None => {
-            if template.base.is_some() || template.require_cow || !template.sparse.is_empty() {
+            if options.base.is_some() || options.require_cow || !options.sparse.is_empty() {
                 bail!(
                     "--base, --require-cow and --sparse require an explicit branch to create a worktree"
                 );
             }
-            pick_worktree(&repo, &cwd, marking, template)?
+            let (branch, resolved) = pick_worktree(repo.context(), &options)?;
+            (branch, hold(repo.context(), resolved, options.ephemeral)?)
         }
     };
-    // Git's lock also protects against native `git worktree remove/prune`.
-    // A launcher killed outright leaves the lock in place; `simgit unlock`
-    // clears it, and refuses while the recorded launcher process is still alive.
-    let (target, lock) = match resolved {
-        Resolved::Existing(path) => {
-            refuse_persistence_on_main(&repo, marking, &path)?;
-            let lock = lock_worktree(&repo, &path)?;
-            (path, lock)
+    if let Some(created) = &workspace.created {
+        for warning in &created.warnings {
+            eprintln!("{}", super::render::warning(warning));
         }
-        Resolved::Created(created) => {
-            for warning in &created.warnings {
-                eprintln!("{}", super::render::warning(warning));
-            }
-            eprintln!("mode: {}", created.mode.label());
-            let lock = WorktreeLock::take_over_allocation(&repo, &created.target)?;
-            (created.target, lock)
-        }
-    };
-    overlay::repair(&repo, &target)?;
-    let (top_level, common_git_dir) = working_tree_at(&target)?;
-    if common_git_dir != repo.common_git_dir
-        || top_level.canonicalize()? != target.canonicalize()?
-    {
-        bail!("registered worktree is unavailable: {}", target.display());
+        eprintln!("mode: {}", created.mode.label());
     }
-    if args.ephemeral {
-        mark_ephemeral(&target)?;
-    } else if args.persistent {
-        remove_file_if_present(&worktree_admin_dir(&target)?.join("simgit-ephemeral"))?;
-    }
+    let Workspace {
+        path: target, lock, ..
+    } = workspace;
     eprintln!(
         "worktree: {} (branch: {})",
         target.display(),
@@ -320,12 +297,7 @@ fn child_exit_code(status: &ExitStatus) -> i32 {
 
 /// Ask which existing workspace to run in. A choice that cannot be launched
 /// into is explained and asked again; one deleted by hand is created again.
-fn pick_worktree(
-    repo: &RepoContext,
-    cwd: &Path,
-    marking: bool,
-    template: WorktreeAdd,
-) -> Result<(Option<String>, Resolved)> {
+fn pick_worktree(repo: &RepoContext, options: &ReuseOptions) -> Result<(Option<String>, Resolved)> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         bail!(
             "workspace selection requires a terminal; pass a branch: simgit run <branch> -- <command>"
@@ -369,29 +341,30 @@ fn pick_worktree(
             if (1..=entries.len()).contains(&number) {
                 let entry = &entries[number - 1];
                 let branch = entry.branch.clone();
-                check_reuse(cwd, &template, branch.as_deref(), &entry.path)?;
+                check_reuse(options, branch.as_deref(), &entry.path)?;
                 // A workspace that is in use cannot be launched into, but an
                 // unavailable choice is no reason to abandon the prompt: say
                 // why and re-ask, exactly as an out-of-range number does.
                 let chosen =
-                    refuse_persistence_on_main(repo, marking, &entry.path).and_then(|()| {
-                        if !missing(entry) {
-                            return ensure_unlocked(repo, &entry.path)
-                                .and_then(|lock| refuse_unfinished(repo, &lock, &entry.path))
-                                .map(|()| Resolved::Existing(entry.path.clone()));
-                        }
-                        let claim = match &branch {
-                            Some(name) => Some(BranchClaim::acquire(repo, name)?),
-                            None => None,
-                        };
-                        let registered = WorktreeEntry {
-                            path: entry.path.clone(),
-                            head: entry.head.clone(),
-                            branch: branch.as_ref().map(|name| format!("refs/heads/{name}")),
-                            is_main: entry.main,
-                        };
-                        reattach(repo, cwd, &registered, &template, claim).map(Resolved::Created)
-                    });
+                    refuse_lifetime_on_main(repo, options.ephemeral.is_some(), &entry.path)
+                        .and_then(|()| {
+                            if !missing(entry) {
+                                return ensure_unlocked(repo, &entry.path)
+                                    .and_then(|lock| refuse_unfinished(repo, &lock, &entry.path))
+                                    .map(|()| Resolved::Existing(entry.path.clone()));
+                            }
+                            let claim = match &branch {
+                                Some(name) => Some(BranchClaim::acquire(repo, name)?),
+                                None => None,
+                            };
+                            let registered = WorktreeEntry {
+                                path: entry.path.clone(),
+                                head: entry.head.clone(),
+                                branch: branch.as_ref().map(|name| format!("refs/heads/{name}")),
+                                is_main: entry.main,
+                            };
+                            reattach(repo, &registered, options, claim).map(Resolved::Created)
+                        });
                 match chosen {
                     Ok(resolved) => return Ok((branch, resolved)),
                     Err(reason) => {

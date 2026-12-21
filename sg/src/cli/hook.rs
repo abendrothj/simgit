@@ -14,7 +14,7 @@ use crate::worktree::repo::{
     safe_path_component,
 };
 use crate::worktree::reuse::{resolve_registered, Resolved};
-use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, Step, WorktreeAdd};
+use crate::worktree::{BranchOrigin, Kept, Outcome, RepoContext, ReuseOptions, Step};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
 use std::io::Read;
@@ -218,18 +218,15 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
             }
         }
     };
-    let template = WorktreeAdd {
-        branch: Some(branch),
+    let options = ReuseOptions {
         // Only for a new worktree, which the library would place from the
         // process's directory; a registered one stays where it is.
         path: registered.is_none().then(|| home.clone()),
-        sparse: Vec::new(),
         base,
-        require_cow: false,
-        ephemeral: false,
+        ..ReuseOptions::default()
     };
     // One deleted by hand is created again at its path, as `run` does.
-    let path = match resolve_registered(&repo, &main, template, claim, registered)? {
+    let path = match resolve_registered(&repo, &branch, &options, claim, registered)? {
         Resolved::Existing(path) => {
             // An overlay whose mount is gone is not reattached: `simgit repair`
             // remounts it.

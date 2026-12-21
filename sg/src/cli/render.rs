@@ -77,6 +77,49 @@ fn problem_worded(problem: &Problem) -> String {
              run simgit unlock again to see what holds it",
             path.display()
         ),
+        Problem::CreationOnly => {
+            "--base, --require-cow and --sparse apply only when creating a worktree".to_owned()
+        }
+        Problem::PathMismatch {
+            given,
+            registered,
+            branch,
+        } => format!(
+            "--path {} does not match the workspace registered for {}: {}\n\
+             pass --path {} instead, or omit --path to reuse it",
+            given.display(),
+            branch
+                .as_deref()
+                .map_or("that workspace".to_owned(), |name| format!("branch '{name}'")),
+            registered.display(),
+            registered.display()
+        ),
+        Problem::BaseOnExistingBranch => "--base cannot be used with an existing branch".to_owned(),
+        Problem::LifetimeOnMain { path } => format!(
+            "--ephemeral and --persistent apply only to linked worktrees, and {} is the main checkout",
+            path.display()
+        ),
+        Problem::ReattachDropped {
+            path,
+            ephemeral,
+            sparse,
+            ..
+        } => {
+            let mut lost = Vec::new();
+            if *ephemeral {
+                lost.push("--ephemeral".to_owned());
+            }
+            lost.extend(sparse.iter().map(|dir| format!("--sparse {dir}")));
+            let lost = if lost.is_empty() {
+                String::new()
+            } else {
+                format!("; to keep its settings, pass {}", lost.join(" "))
+            };
+            format!(
+                "the registration of {}, which was deleted by hand, was dropped before this failed{lost}",
+                path.display()
+            )
+        }
     }
 }
 

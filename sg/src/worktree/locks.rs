@@ -133,6 +133,7 @@ pub(super) fn lock_present(path: &Path) -> bool {
 
 /// A worktree's in-use lock, held until it is dropped or released: see
 /// [`Repo::lock`].
+#[derive(Debug)]
 pub struct WorktreeLock {
     path: Option<PathBuf>,
 }

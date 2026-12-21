@@ -156,6 +156,25 @@ fn run_rejects_conflicting_options_and_add_remains_strict() {
     );
 }
 
+/// `--path` is read against the directory `run` starts in, so a relative one
+/// names the registered workspace too.
+#[test]
+fn run_reuses_a_workspace_named_by_a_relative_path() {
+    let fixture = Fixture::new();
+    fixture.create(&[]);
+    let relative = Path::new("..").join(fixture.worktree.file_name().unwrap());
+    success(
+        &fixture
+            .command()
+            .args(["run", "chat/test", "--path"])
+            .arg(&relative)
+            .args(["--", "touch", "relative-ran"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fixture.worktree.join("relative-ran").exists());
+}
+
 #[test]
 fn failed_commands_retain_workspace_and_release_lock() {
     let fixture = Fixture::new();

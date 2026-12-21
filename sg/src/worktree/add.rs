@@ -153,6 +153,7 @@ pub(crate) struct CreatedWorktree {
     pub(crate) branch: Option<String>,
     pub(super) base: String,
     pub(crate) mode: Mode,
+    pub(crate) ephemeral: bool,
     pub(crate) warnings: Vec<Warning>,
 }
 
@@ -293,6 +294,7 @@ pub(crate) fn create_worktree(
         branch: branch.map(str::to_owned),
         base,
         mode,
+        ephemeral: options.ephemeral,
         warnings,
     })
 }
