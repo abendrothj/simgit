@@ -8,12 +8,15 @@ agents working in any repository.
 
 ### Gates to run before yielding
 
-Run all four locally; CI runs the same set:
+Run all six locally; CI runs the same set. The two `--no-default-features`
+runs check the library without the command-line layer:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
+cargo clippy --no-default-features --lib --locked -- -D warnings
 cargo test --all --locked
+cargo test --no-default-features --lib --locked
 python3 tests/cli_picker.py
 ```
 

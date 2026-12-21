@@ -5,6 +5,9 @@
 //! same checkout by cloning an immutable cached baseline when the filesystem
 //! supports it.
 
+// The library never writes to a terminal or exits: the CLI layer does both.
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::exit)]
+
 use std::path::{Path, PathBuf};
 
 pub(crate) mod add;
@@ -116,9 +119,7 @@ pub(crate) fn shell_quote(text: impl AsRef<std::ffi::OsStr>) -> String {
     }
 }
 
-pub(crate) fn emit(value: &serde_json::Value) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-    );
-}
+/// Announces a wait that may be long, such as for another allocation's
+/// baseline build. The CLI sets it to print to stderr; a library caller is
+/// never written to.
+pub(crate) static NOTICE: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();

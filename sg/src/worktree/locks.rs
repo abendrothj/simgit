@@ -1,8 +1,8 @@
 use super::add::still_locked;
 use super::error::{Claim, LockHolder, Problem, Refusal, Refused, Step};
-use super::registry::{
-    list_worktrees, lookup_target, lookup_worktree_target, worktree_admin_dir, TargetLookup,
-};
+#[cfg(feature = "cli")]
+use super::registry::lookup_worktree_target;
+use super::registry::{list_worktrees, lookup_target, worktree_admin_dir, TargetLookup};
 use super::remove::remove_file_if_present;
 use super::repo::state_dir;
 use super::{overlay, Repo, RepoContext, Target};
@@ -461,7 +461,11 @@ impl BaselineBuildClaim {
             Ok(()) => {}
             // The wait has no bound: it lasts as long as the other build.
             Err(fs::TryLockError::WouldBlock) => {
-                eprintln!("waiting for another simgit to build the baseline for {commit}");
+                if let Some(notice) = super::NOTICE.get() {
+                    notice(&format!(
+                        "waiting for another simgit to build the baseline for {commit}"
+                    ));
+                }
                 file.lock().with_context(context)?;
             }
             Err(fs::TryLockError::Error(error)) => return Err(error).with_context(context),
@@ -647,6 +651,7 @@ impl Repo {
 
 /// `unlock` for the CLI's reference: a path relative to where it runs, else a
 /// branch, or (`None`) the worktree it runs in.
+#[cfg(feature = "cli")]
 pub(crate) fn unlock_reference(repo: &Repo, reference: Option<&str>) -> Result<Unlocked> {
     let repo = repo.context();
     unlock_resolved(repo, lookup_worktree_target(repo, reference)?)
@@ -1295,7 +1300,7 @@ mod tests {
 
     #[test]
     fn lock_refusals_are_typed_with_their_holder() -> Result<()> {
-        use crate::worktree::error::{refusal_of, refused_of, LockHolder, Refusal, Step};
+        use crate::worktree::error::{refusal_of, LockHolder, Refusal};
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
         let base = resolve_commit(&repo, "HEAD")?;
@@ -1345,7 +1350,11 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert_eq!(refused_of(&error).and_then(|r| r.step), Some(Step::Reuse));
+        #[cfg(feature = "cli")]
+        assert_eq!(
+            crate::worktree::error::refused_of(&error).and_then(|r| r.step),
+            Some(Step::Reuse)
+        );
         Ok(())
     }
 

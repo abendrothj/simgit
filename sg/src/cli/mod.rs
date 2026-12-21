@@ -65,7 +65,7 @@ pub mod update;
 
 use crate::worktree::locks::unlock_reference;
 use crate::worktree::remove::remove_reference;
-use crate::worktree::{emit, LockHolder, Mode, PruneOptions, Repo, SkipReason, Worktree};
+use crate::worktree::{LockHolder, Mode, PruneOptions, Repo, SkipReason, Worktree};
 use clap::{Parser, Subcommand};
 use render::Wording;
 use serde_json::json;
@@ -454,6 +454,14 @@ fn remove(args: args::RemoveArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Print a JSON report, pretty, as every `--json` command does.
+pub(crate) fn emit(value: &serde_json::Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+    );
+}
+
 /// A skip reason as `gc --json` and `prune --json` name it.
 fn skip_label(reason: SkipReason) -> &'static str {
     match reason {
@@ -588,6 +596,7 @@ fn repair(json: bool) -> anyhow::Result<()> {
 /// Runs the command; a failure comes back as the diagnostic to print.
 fn run() -> std::result::Result<(), String> {
     restore_default_sigpipe();
+    let _ = crate::worktree::NOTICE.set(|notice| eprintln!("{notice}"));
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     hook::check_requires_before_parsing(&arguments)
         .map_err(|error| format_error(&render::links(&error, Wording::Cli)))?;

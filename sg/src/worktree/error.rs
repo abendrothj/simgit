@@ -19,6 +19,7 @@ impl Error {
     }
 
     /// The chain inside, for the CLI layer to word.
+    #[cfg(feature = "cli")]
     pub(crate) fn inner(&self) -> &anyhow::Error {
         &self.0
     }
@@ -45,11 +46,14 @@ pub(crate) fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
 #[derive(Debug)]
 pub(crate) struct Refused {
     pub(crate) refusal: Refusal,
+    #[cfg(feature = "cli")]
     pub(crate) main_checkout: PathBuf,
+    #[cfg(feature = "cli")]
     pub(crate) step: Option<Step>,
 }
 
 impl Refused {
+    #[cfg(feature = "cli")]
     pub(crate) fn new(repo: &RepoContext, refusal: Refusal) -> Self {
         Self {
             refusal,
@@ -58,11 +62,23 @@ impl Refused {
         }
     }
 
+    /// Without the CLI layer nothing words the way forward.
+    #[cfg(not(feature = "cli"))]
+    pub(crate) fn new(_: &RepoContext, refusal: Refusal) -> Self {
+        Self { refusal }
+    }
+
+    #[cfg(feature = "cli")]
     pub(crate) fn at(self, step: Step) -> Self {
         Self {
             step: Some(step),
             ..self
         }
+    }
+
+    #[cfg(not(feature = "cli"))]
+    pub(crate) fn at(self, _: Step) -> Self {
+        self
     }
 }
 
@@ -492,9 +508,10 @@ impl fmt::Display for Problem {
                 "the worktree is removed, but branch {branch} was not deleted; remove the \
                  branch by name to retry"
             ),
-            Problem::StillLocked { context, .. } => write!(
+            Problem::StillLocked { path, context, .. } => write!(
                 f,
-                "{context}the worktree is still locked; release its lock to remove it"
+                "{context}{} is still locked; release its lock to remove it",
+                path.display()
             ),
             Problem::Relocked { path } => write!(
                 f,

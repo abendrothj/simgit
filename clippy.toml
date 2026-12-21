@@ -1,0 +1,2 @@
+# Tests may say why they skipped; the code under test may not print.
+allow-print-in-tests = true

@@ -104,9 +104,11 @@ section and Git history.)
 ## Before submitting a PR
 
 1. Format: `cargo fmt --all -- --check`
-2. Lint: `cargo clippy --all-targets --locked -- -D warnings`
-3. Test: `cargo test --all --locked` and `python3 tests/cli_picker.py`
-   (run `cargo build --locked` first if testing the picker on its own)
+2. Lint: `cargo clippy --all-targets --locked -- -D warnings`, and the
+   library alone: `cargo clippy --no-default-features --lib --locked -- -D warnings`
+3. Test: `cargo test --all --locked`, `cargo test --no-default-features --lib --locked`
+   and `python3 tests/cli_picker.py` (run `cargo build --locked` first if
+   testing the picker on its own)
 4. Linux only: `tests/reflink_integration.sh` and `tests/overlay_integration.sh`
 5. Keep commits focused — one concept per commit
 6. User-facing changes must be reflected in the docs that state the changed
