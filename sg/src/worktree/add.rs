@@ -7,7 +7,7 @@ use super::locks::{
 };
 use super::maintenance::delete_branch_unguarded;
 use super::registry::{mark_ephemeral, mark_mode, worktree_admin_dir, worktree_path_for_branch};
-use super::remove::{remove_worktree_force, teardown_worktree};
+use super::remove::{remove_worktree_force, teardown_worktree, BranchOrigin};
 use super::repo::{
     canonical_path, default_worktree_path, enclosing_working_tree, git_command_at,
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
@@ -83,11 +83,25 @@ pub struct Added {
     pub path: PathBuf,
     /// Its branch, `None` when detached.
     pub branch: Option<String>,
+    /// Whether `add` created `branch` (`Checkout::New`) rather than attaching
+    /// one that was there before.
+    pub branch_created: bool,
     /// The commit it was created at.
     pub base: String,
     pub mode: Mode,
     pub ephemeral: bool,
     pub warnings: Vec<Warning>,
+}
+
+impl Added {
+    /// What to pass `Repo::remove_if_unchanged`: `Created` only for a branch
+    /// this `add` made, so an attached branch is never deleted.
+    pub fn origin(&self) -> BranchOrigin {
+        match &self.branch {
+            Some(branch) if self.branch_created => BranchOrigin::Created(branch.clone()),
+            _ => BranchOrigin::Existing,
+        }
+    }
 }
 
 /// Something about a new worktree its creator should know.
@@ -124,6 +138,7 @@ impl Repo {
         Ok(Added {
             path: created.target,
             branch: created.branch,
+            branch_created: matches!(options.checkout, Checkout::New(_)),
             base: created.base,
             mode: created.mode,
             ephemeral: options.ephemeral,

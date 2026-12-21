@@ -554,8 +554,9 @@ pub(crate) fn remove_entry_if_unchanged(
 /// Who made a worktree's branch, which `Repo::remove_if_unchanged` may
 /// delete only when its caller made it.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BranchOrigin {
-    /// The caller created this branch with the worktree (`Added::branch`).
+    /// The caller created this branch with the worktree (`Added::origin`).
     Created(String),
     /// The branch was there before, or the worktree is detached: never deleted.
     Existing,
@@ -711,7 +712,13 @@ fn delete_branch(repo: &RepoContext, reference: &str, deletion: BranchDeletion) 
     match deletion {
         BranchDeletion::Merged => delete_local_branch(repo, reference, false).map(|()| true),
         BranchDeletion::Unmerged => delete_local_branch(repo, reference, true).map(|()| true),
-        BranchDeletion::NoCommitLost => drop_branch_if_reached(repo, short_branch(reference)),
+        BranchDeletion::NoCommitLost => {
+            // `update-ref` does not see a worktree an allocation registers
+            // after the check; the claim keeps one from landing in between.
+            let branch = short_branch(reference);
+            let _claim = BranchClaim::acquire_blocking(repo, branch)?;
+            drop_branch_if_reached(repo, branch)
+        }
     }
 }
 
@@ -1158,6 +1165,67 @@ mod tests {
         assert_eq!(outcome, Outcome::Kept(Kept::Switched { to }));
         assert!(path.is_dir());
         assert!(branch_exists(context, "other")? && branch_exists(context, "made")?);
+        Ok(())
+    }
+
+    /// `Added::origin` is `Created` only for a branch `add` made, so a caller
+    /// following it never deletes a branch it only attached, such as a pushed
+    /// one that another ref reaches.
+    #[test]
+    fn added_origin_keeps_an_attached_branch() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let mut options = AddOptions::new(Checkout::New(NewBranch::Named("made".into())));
+        options.path = Some(fixture.root.join("made"));
+        let added = repo.add(&options)?;
+        assert!(added.branch_created);
+        assert_eq!(added.origin(), created("made"));
+
+        git(&fixture.repo, ["branch", "feature"])?;
+        git(&fixture.repo, ["branch", "pushed", "feature"])?;
+        let mut options = AddOptions::new(Checkout::Attach("feature".into()));
+        options.path = Some(fixture.root.join("feature"));
+        let added = repo.add(&options)?;
+        assert!(!added.branch_created);
+        assert_eq!(added.origin(), BranchOrigin::Existing);
+        let outcome = repo.remove_if_unchanged(&added.path, added.origin())?;
+        assert_eq!(
+            outcome,
+            Outcome::Removed {
+                branch_deleted: false
+            }
+        );
+        assert!(branch_exists(context, "feature")?);
+        Ok(())
+    }
+
+    /// `remove` deleting a branch only when no commit is lost holds the
+    /// branch's claim, so an allocation attaching it cannot land between the
+    /// worktree check and the delete.
+    #[test]
+    fn remove_waits_for_the_branch_claim_before_dropping_a_branch() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let path = new_branch(&repo, fixture.root.clone(), "reached")?;
+        let claim = BranchClaim::acquire_blocking(context, "reached")?;
+        std::thread::scope(|scope| -> Result<()> {
+            let removing = scope.spawn(|| {
+                repo.remove(
+                    &Target::Path(path.clone()),
+                    &deleting(BranchDeletion::NoCommitLost),
+                )
+            });
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(!removing.is_finished(), "remove did not wait for the claim");
+            assert!(branch_exists(context, "reached")?);
+            drop(claim);
+            let removed = removing.join().expect("remove panicked")?;
+            assert!(removed.branch_deleted);
+            Ok(())
+        })?;
+        assert!(!branch_exists(context, "reached")?);
         Ok(())
     }
 

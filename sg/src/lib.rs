@@ -17,7 +17,7 @@
 //! One disposable worktree for one job:
 //!
 //! ```no_run
-//! use simgit::{AddOptions, BranchOrigin, Checkout, NewBranch, Outcome, Repo};
+//! use simgit::{AddOptions, Checkout, NewBranch, Outcome, Repo};
 //! use std::path::{Path, PathBuf};
 //!
 //! # fn main() -> simgit::Result<()> {
@@ -27,11 +27,7 @@
 //! options.ephemeral = true;
 //! let added = repo.add(&options)?;
 //! // Run the job with its working directory at `added.path`.
-//! let origin = match added.branch {
-//!     Some(branch) => BranchOrigin::Created(branch),
-//!     None => BranchOrigin::Existing,
-//! };
-//! if let Outcome::Kept(why) = repo.remove_if_unchanged(&added.path, origin)? {
+//! if let Outcome::Kept(why) = repo.remove_if_unchanged(&added.path, added.origin())? {
 //!     eprintln!("kept {}: {why:?}", added.path.display());
 //! }
 //! # Ok(())

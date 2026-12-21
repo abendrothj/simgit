@@ -558,8 +558,9 @@ hook's cleanup of a finished subagent, for any worktree. It removes the
 worktree, and with `BranchOrigin::Created(branch)` that branch, only when the
 worktree is clean, unlocked and still on that branch, and the branch holds no
 commit another ref does not reach. Otherwise it keeps both and `Kept` says
-why; it never discards. Record `Added::branch` with the allocation, so cleanup
-still works after the harness restarts.
+why; it never discards. Pass `Added::origin()`, which is `Created` only for a
+branch `add` made, never for one it attached; record it with the allocation,
+so cleanup still works after the harness restarts.
 
 The library's own contract (absolute paths, the environment it reads, threads,
 the two destructive options) is in its crate documentation. Listing worktrees,
