@@ -495,9 +495,17 @@ pub(super) fn git_command_at(path: &Path) -> Result<Command> {
 
 /// Git in the worktree at `path` itself. Without a `.git` there, Git would run
 /// in an enclosing repository instead, as in an overlay whose mount is gone.
+/// The ceiling also stops Git looking up when the `.git` found is no
+/// repository, or vanishes after this check.
 fn git_command_in_worktree(path: &Path) -> Result<Command> {
     match path.join(".git").try_exists() {
-        Ok(true) => git_command_at(path),
+        Ok(true) => {
+            let mut command = git_command_at(path)?;
+            if let Some(parent) = absolute_path(path.to_path_buf())?.parent() {
+                command.env("GIT_CEILING_DIRECTORIES", parent);
+            }
+            Ok(command)
+        }
         Ok(false) => bail!(
             "{} is not a Git worktree: it has no .git. If it is an overlay worktree \
              whose mount is gone, run `simgit repair` to mount it again",
