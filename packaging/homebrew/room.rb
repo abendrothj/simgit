@@ -8,28 +8,28 @@
 class Room < Formula
   desc "Cheap, isolated copy-on-write Git worktrees for running many agents at once"
   homepage "https://github.com/abendrothj/room"
-  version "0.5.0"
+  version "0.6.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/abendrothj/room/releases/download/v0.5.0/room-aarch64-apple-darwin.tar.gz"
-      sha256 "a1158ab41f7b53cb1cff03a9cff849f1f954f16e83730e0a7ef40bb36bf34f5b"
+      url "https://github.com/abendrothj/room/releases/download/v0.6.0/room-aarch64-apple-darwin.tar.gz"
+      sha256 "6a49134d37a1c28277b1584df9725990ac82d2ea7909df2c43d6e54de670857d"
     end
     on_intel do
-      url "https://github.com/abendrothj/room/releases/download/v0.5.0/room-x86_64-apple-darwin.tar.gz"
-      sha256 "f020b0037854786307300f3bc267e9ccd4a531a38a99a9b0bfd7ee09f0bfbc58"
+      url "https://github.com/abendrothj/room/releases/download/v0.6.0/room-x86_64-apple-darwin.tar.gz"
+      sha256 "7358ed1428377350cdb1f73fa27c144e1ac7f1c8749d1681c99f6d200ae6dcb5"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/abendrothj/room/releases/download/v0.5.0/room-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "0e973eedd69329b357de58b62a4153544dba67e70dc5a3ed5022ae8fae619041"
+      url "https://github.com/abendrothj/room/releases/download/v0.6.0/room-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "8cd414d27a7d3bf4be767abc5e08baca512a9c6e43f5e4a8dcc01da26bb27558"
     end
     on_intel do
-      url "https://github.com/abendrothj/room/releases/download/v0.5.0/room-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "a50874409fc2b35c2f70792a521ed2248f63eb9d56142d16ca97e9a527339a12"
+      url "https://github.com/abendrothj/room/releases/download/v0.6.0/room-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "e284d5301daf8f3ec047040222abda9063e7289e299b9c61d2e9c7a762bf5a59"
     end
   end
 
