@@ -1,31 +1,30 @@
 # Agent integration
 
-The canonical executable name is `simgit`. The installed `sg` command is an
-equivalent alias, but integrations and examples in this document use the
-canonical name so that command identity is unambiguous.
+The executable is `room`. `simgit`, its old name, is installed as an alias
+for a release or two; integrations and examples in this document use `room`.
 
 ## Canonical agent policy
 
 Paste the following block verbatim into `AGENTS.md`:
 
 ```markdown
-## simgit worktrees for autonomous agents
+## room worktrees for autonomous agents
 
 - Use a worktree when work must run isolated from the user's checkout:
   autonomous or parallel agents, background jobs, benchmarks, and base-vs-head
   comparisons. Interactive work the user follows in their editor stays in
   their checkout.
-- The agent harness owns simgit executable discovery, identity preflight,
+- The agent harness owns room executable discovery, identity preflight,
   worktree allocation, agent launch, and cleanup. Agents must not orchestrate
-  this infrastructure when the harness provides the simgit allocator/provider.
+  this infrastructure when the harness provides the room allocator/provider.
 - Use the global `--json` flag for preflight and allocation. Accept the
-  executable `command -v simgit` finds only after its top-level
-  `doctor --json` output identifies it as simgit.
+  executable `command -v room` finds only after its top-level
+  `doctor --json` output identifies it as room.
 - Allocate every agent worktree outside the source repository. Launch the agent
   with its working directory set to the absolute `path` returned by
-  `simgit add --json`.
+  `room add --json`.
 - Allocate an existing branch, such as an open pull request's, with
-  `simgit add --json --attach <branch>` after fast-forwarding it with
+  `room add --json --attach <branch>` after fast-forwarding it with
   `git fetch origin <branch>:<branch>`. Never use `--detach --base <branch>`
   for it: commits on a detached HEAD move no branch.
 - Mark disposable automation `--ephemeral`. Ephemeral means eligible for safe
@@ -36,7 +35,7 @@ Paste the following block verbatim into `AGENTS.md`:
 - Pass the returned `cleanup_token` unchanged to safe removal or cleanup. Never
   add `--discard-dirty` or `--delete-unmerged` without explicit user or
   operator authority; preserve work when safe cleanup refuses it. For a dirty
-  worktree, offer `simgit remove --commit -m <message>`, which commits the
+  worktree, offer `room remove --commit -m <message>`, which commits the
   leftovers to its branch before removing it; ask first, since it writes a
   commit.
 - Removal reclaims only what is inside the worktree, so keep build output
@@ -45,16 +44,17 @@ Paste the following block verbatim into `AGENTS.md`:
   merges or closes. Delete a merged generated branch with `--delete-branch`
   while the token still resolves, or `agent/<uuid>` branches pile up.
 - Recover a crashed agent before reuse or cleanup: confirm the child process,
-  and every process left in its process group, is gone, then clear the stranded `run` or allocation lock with `simgit unlock
-  <path>`, then reuse or safely remove the workspace. `simgit unlock` succeeds
+  and every process left in its process group, is gone, then clear the
+  stranded `run` or allocation lock with `room unlock <path>`, then reuse or
+  safely remove the workspace. `room unlock` succeeds
   on a target that is not locked or no longer exists, refuses a lock set with
-  `git worktree lock`, and `simgit remove` on an already-absent
+  `git worktree lock`, and `room remove` on an already-absent
   target succeeds and reports `already_absent: true`, so retried cleanup is
   safe.
-- Installing or upgrading simgit (`simgit update`, `brew upgrade`) needs the
-  user's approval; `simgit update --check` only reports.
+- Installing or upgrading room (`room update`, `brew upgrade`) needs the
+  user's approval; `room update --check` only reports.
 - Agents commit normally and integrate their branches through normal Git
-  merges. simgit supplies isolated worktrees, not a replacement merge or
+  merges. room supplies isolated worktrees, not a replacement merge or
   coordination protocol.
 ```
 
@@ -74,17 +74,17 @@ automatically execute a curl-pipe-shell installer; present it for explicit
 review and approval if no safer approved method is available.
 
 ```sh
-brew install abendrothj/tap/simgit
+brew install abendrothj/tap/room
 
 # Optionally keep Homebrew from upgrading this reviewed version.
-brew pin simgit
+brew pin room
 ```
 
 Cargo installations can also be pinned (omit one of these alternatives):
 
 ```sh
-cargo install simgit-cli --version X.Y.Z --locked
-cargo binstall simgit-cli --version X.Y.Z
+cargo install roomtree --version X.Y.Z --locked
+cargo binstall roomtree --version X.Y.Z
 ```
 
 For the release installer, replace `vX.Y.Z` with one exact published tag.
@@ -92,27 +92,27 @@ Download that tag's installer to a file and inspect it before running it; never
 automatically execute a `curl | sh` pipeline:
 
 ```sh
-SIMGIT_VERSION=vX.Y.Z
-INSTALLER="/tmp/simgit-install-${SIMGIT_VERSION}.sh"
+ROOM_VERSION=vX.Y.Z
+INSTALLER="/tmp/room-install-${ROOM_VERSION}.sh"
 curl --proto '=https' --tlsv1.2 -fL \
-  "https://raw.githubusercontent.com/abendrothj/simgit/${SIMGIT_VERSION}/install.sh" \
+  "https://raw.githubusercontent.com/abendrothj/room/${ROOM_VERSION}/install.sh" \
   -o "$INSTALLER"
 less "$INSTALLER"
-SIMGIT_VERSION="$SIMGIT_VERSION" sh "$INSTALLER"
+ROOM_VERSION="$ROOM_VERSION" sh "$INSTALLER"
 rm -f "$INSTALLER"
 ```
 
 The installer downloads the matching release archive and `SHA256SUMS`, then
 refuses to install unless the archive's exact entry verifies and the staged
 binary's `--version` equals the requested tag without its leading `v`. It
-installs both `simgit` and `sg` into `~/.local/bin` by default;
-`SIMGIT_INSTALL_DIR` selects another directory. It does not edit shell startup
+installs both `room` and the `simgit` alias into `~/.local/bin` by default;
+`ROOM_INSTALL_DIR` selects another directory. It does not edit shell startup
 files. Its own comment header shows the `curl … | sh` one-liner as a
 convenience form; ignore it. Reading that header is exactly what the
 inspection step above is for, and the download-inspect-run sequence is the
 supported way to install from a release.
 
-Verify the selected executable afterwards with `simgit doctor --json`, which
+Verify the selected executable afterwards with `room doctor --json`, which
 runs with or without a repository.
 
 ## Allocator/provider contract
@@ -126,39 +126,39 @@ empty stdout on a nonzero exit is the documented shape, not a malformed
 response. `run` is the exception to the whole contract: it streams the child's
 output, rejects `--json`, and exits with the child's own status, or one of
 the codes in [its exit table](reference.md#run-locks-and-recovery).
-Like `system(3)`, `simgit run` ignores SIGINT and SIGQUIT sent to its pid
+Like `system(3)`, `room run` ignores SIGINT and SIGQUIT sent to its pid
 alone, so stop it with SIGTERM or SIGHUP, which it forwards to the child, or
 signal its process group; see
 [Run locks and recovery](reference.md#run-locks-and-recovery).
 
-A tool that classifies simgit invocations before they run — an approval gate or
+A tool that classifies room invocations before they run — an approval gate or
 checkpointer, rather than an allocator — depends on a narrower promise: which
 flags can destroy work. See [For agent guard tools](#for-agent-guard-tools).
 
-simgit is storage; the harness owns lifecycle. The harness decides when a
+room is storage; the harness owns lifecycle. The harness decides when a
 worktree is created, kept or removed and whether its uncommitted work is
 discarded. An adapter carries out what the harness already does with its own
-worktrees, using simgit's operations, so that using simgit changes how
+worktrees, using room's operations, so that using room changes how
 worktrees are stored and not what happens to them. Ephemeral never gives an
 adapter permission to discard dirty files or unmerged commits.
 
 ### 1. Discover and verify the executable
 
-Resolve `command -v simgit` to an absolute path of an executable file before
+Resolve `command -v room` to an absolute path of an executable file before
 changing directories: some shells return a relative path, and a shell alias or
 function does not count. Run that path as `doctor --json`, which needs no
-repository, and require the top-level `"identity": "simgit"` and a valid
+repository, and require the top-level `"identity": "room"` and a valid
 semantic `version` no older than the one the provider relies on, as the Claude
-Code plugin does with `hook --requires`. A program merely named `simgit` is not
+Code plugin does with `hook --requires`. A program merely named `room` is not
 enough. Then run `doctor --json` again from the source repository the
 allocation will serve and validate the diagnostics below. If nothing passes,
-report simgit unavailable; installing it needs approval.
+report room unavailable; installing it needs approval.
 
 ```sh
-bin="$(command -v simgit)" || exit 1
+bin="$(command -v room)" || exit 1
 case "$bin" in /*) ;; */*) bin="$(cd -P "${bin%/*}" && pwd -P)/${bin##*/}" ;; *) exit 1 ;; esac
 [ -f "$bin" ] && [ -x "$bin" ] || exit 1
-"$bin" doctor --json | jq -e '.identity == "simgit"' >/dev/null || exit 1
+"$bin" doctor --json | jq -e '.identity == "room"' >/dev/null || exit 1
 ```
 
 `doctor --json` is the authoritative preflight. It emits one object whose
@@ -166,15 +166,15 @@ fields are the contract the provider validates:
 
 | Field | Type | Contract |
 |---|---|---|
-| `identity` | string | Always `simgit`. This is the field to gate acceptance on. |
-| `product` | string | Always `simgit`. Reported for display; `identity` remains the check. |
+| `identity` | string | Always `room`. This is the field to gate acceptance on. |
+| `product` | string | Always `room`. Reported for display; `identity` remains the check. |
 | `version` | string | The executable's version, a valid semantic version. |
 | `filesystem` | string | Backing filesystem of the current directory, such as `apfs`, `btrfs`, or `ext4`. |
-| `cow_supported` | boolean or null | Whether copy-on-write works in the current directory. `null` means simgit could not write a probe there, so the question is unanswered; it describes the directory, not the filesystem. Human output prints that case as `CoW: unknown (cannot write a probe here)`. |
+| `cow_supported` | boolean or null | Whether copy-on-write works in the current directory. `null` means room could not write a probe there, so the question is unanswered; it describes the directory, not the filesystem. Human output prints that case as `CoW: unknown (cannot write a probe here)`. |
 | `repository` | string or null | Absolute path of the Git working tree containing the current directory; `null` outside one. |
 | `repository_details` | object or null | `common_git_dir` (string), `common_git_owner` (string), `top_level` (string), `is_main_worktree` (boolean); `null` outside a repository. |
-| `populate_mode` | string or null | The mode simgit would select here: `cow-clone`, `overlay`, or `git-checkout`. `null` outside a repository, and when no mode can be selected (see `populate_error`). |
-| `populate_error` | string or null | Why no mode can be selected, such as a `SIMGIT_POPULATE` naming a backend this machine lacks. `null` when `populate_mode` is a string and outside a repository. `doctor` still exits 0. |
+| `populate_mode` | string or null | The mode room would select here: `cow-clone`, `overlay`, or `git-checkout`. `null` outside a repository, and when no mode can be selected (see `populate_error`). |
+| `populate_error` | string or null | Why no mode can be selected, such as a `ROOM_POPULATE` naming a backend this machine lacks. `null` when `populate_mode` is a string and outside a repository. `doctor` still exits 0. |
 | `default_worktree_root` | string or null | Absolute root used by an allocation that passes no `--path`. |
 | `default_worktree_root_inside_repository` | boolean or null | Whether that root is inside the source repository. `true` must block allocation against the default root. |
 | `git_worktree_supported` | boolean or null | Whether the installed Git supports linked worktrees. |
@@ -198,7 +198,7 @@ has a repository-tier report from the source repository itself.
 
 `repository` names the worktree `doctor` ran in, which is not always the source
 repository. Run inside the main checkout the two coincide, but run inside a
-linked worktree — including one simgit allocated — `repository` is that
+linked worktree — including one room allocated — `repository` is that
 worktree and `repository_details.common_git_owner` is the source repository
 that owns its Git data. A provider validating "the source repository this
 allocation will serve" must compare `common_git_owner`, and can tell the two
@@ -216,7 +216,7 @@ needed.
 
 The allocation path must not be the source repository itself or any descendant
 of it. Compare canonical, symlink-resolved paths rather than using a lexical
-prefix test. Every path simgit reports is itself symlink-resolved and lexically
+prefix test. Every path room reports is itself symlink-resolved and lexically
 normalized, so a `--path` given as `../jobs/job-1` comes back as one canonical
 absolute string with no `..` component left in it, and two calls describing the
 same worktree always return the same string.
@@ -247,7 +247,7 @@ Request JSON and mark autonomous disposable work ephemeral. For a new branch,
 omit the branch argument:
 
 ```sh
-"$SIMGIT" add --json --ephemeral --path "$ALLOCATED_PATH"
+"$ROOM" add --json --ephemeral --path "$ALLOCATED_PATH"
 ```
 
 Omitting a branch without `--detach` creates a collision-resistant
@@ -260,19 +260,19 @@ branches, so a stable-named job's branch outlives its worktree and the next
 `add` with that branch fails with `branch '<name>' already exists`. A provider
 that relaunches stable-named jobs must choose one of four procedures:
 
-- Attach a fresh worktree: `simgit add --json --attach <branch> --ephemeral
-  --path "$ALLOCATED_PATH"` checks the existing branch out at its current commit
-  and returns the usual allocation record. It refuses a branch that is already
-  checked out, naming the worktree that holds it, so the record's
+- Attach a fresh worktree: `room add --json --attach <branch> --ephemeral
+  --path "$ALLOCATED_PATH"` checks the existing branch out at its current
+  commit and returns the usual allocation record. It refuses a branch that is
+  already checked out, naming the worktree that holds it, so the record's
   `cleanup_token` always names a worktree this allocation created. Two
   allocations for one branch never both proceed: the second fails at once
-  saying another process is already creating a worktree for it, so wait for
-  the first and use its worktree. This is also how to work on a branch the provider did not
-  create, such as an open pull request's: update the local branch first with
-  `git fetch origin <branch>:<branch>`, which only fast-forwards. Removing the
-  worktree keeps the branch; pass `--delete-branch` only for a branch the
+  saying another process is already creating a worktree for it, so wait for the
+  first and use its worktree. This is also how to work on a branch the provider
+  did not create, such as an open pull request's: update the local branch first
+  with `git fetch origin <branch>:<branch>`, which only fast-forwards. Removing
+  the worktree keeps the branch; pass `--delete-branch` only for a branch the
   provider owns.
-- Reuse instead of reallocating: `simgit run <branch> -- <command>` attaches to
+- Reuse instead of reallocating: `room run <branch> -- <command>` attaches to
   the branch's registered worktree, or creates one at the branch's current
   commit when only the branch survives. A registered worktree deleted by hand
   is created again at its old path, still ephemeral or sparse if it was, unless
@@ -292,7 +292,7 @@ registration first; see [allocation failure semantics](reference.md#where-worktr
 For disposable work against a historical commit without creating a branch:
 
 ```sh
-"$SIMGIT" add --json --detach --base "$COMMIT" \
+"$ROOM" add --json --detach --base "$COMMIT" \
   --ephemeral --path "$ALLOCATED_PATH"
 ```
 
@@ -323,7 +323,7 @@ A provider that shells out captures the record once and reads those fields
 directly:
 
 ```sh
-allocation="$("$SIMGIT" add --json --ephemeral --path "$ALLOCATED_PATH")"
+allocation="$("$ROOM" add --json --ephemeral --path "$ALLOCATED_PATH")"
 path="$(printf '%s\n' "$allocation" | jq -r .path)"
 cleanup_token="$(printf '%s\n' "$allocation" | jq -r .cleanup_token)"
 mode="$(printf '%s\n' "$allocation" | jq -r .mode)"
@@ -351,7 +351,7 @@ token back as the removal target:
 ```sh
 # Run the merge from the intended integration checkout after reviewing the work.
 git merge "$BRANCH"
-"$SIMGIT" remove "$CLEANUP_TOKEN"
+"$ROOM" remove "$CLEANUP_TOKEN"
 ```
 
 This is the normal provider cleanup path. Do not add `--discard-dirty` or
@@ -422,7 +422,7 @@ and new baseline commit it has claimed, under `.git/simgit/claims/paths/`,
 
 ### 6. Recover a crashed agent
 
-A killed `simgit run` launcher leaves its workspace locked, so removal, GC, and
+A killed `room run` launcher leaves its workspace locked, so removal, GC, and
 a second `run` all refuse it; the lock file records the launcher's PID. The
 recovery sequence is:
 
@@ -431,7 +431,7 @@ recovery sequence is:
 2. Clear the stranded lock:
 
    ```sh
-   "$SIMGIT" unlock "$CLEANUP_TOKEN"
+   "$ROOM" unlock "$CLEANUP_TOKEN"
    ```
 
    Unlocking a workspace that is not locked, or one that no longer exists, exits
@@ -447,7 +447,7 @@ recovery sequence is:
    group's survivors (`pkill -g <pid>`, after listing them with
    `ps -eo pid,pgid,stat,command`), let the parent reap the launcher, and
    unlock again. A
-   lock set with `git worktree lock` is not simgit's: `unlock` refuses it, and a
+   lock set with `git worktree lock` is not room's: `unlock` refuses it, and a
    provider leaves it alone.
 4. Then either reuse the workspace — relaunch into the same absolute `path`,
    whose files, index, and branch are exactly as the crashed agent left them —
@@ -456,9 +456,9 @@ recovery sequence is:
 
 A killed `add`, or a `run` killed while it was still creating its workspace,
 may leave a registered worktree it had not finished populating. That
-registration stays locked with the reason `simgit: allocating (pid N)`, which
+registration stays locked with the reason `room: allocating (pid N)`, which
 keeps `prune` and `gc` off it, so safe removal first refuses it as locked.
-Clear the lock with `simgit unlock` as in step 2; it refuses while that PID is
+Clear the lock with `room unlock` as in step 2; it refuses while that PID is
 alive. After that, the worktree shows every tracked file as deleted, so safe
 removal refuses it as dirty, and `run` and the Claude Code hook refuse to reuse
 it ([details](reference.md#run-locks-and-recovery)). The branch claim, the
@@ -468,10 +468,10 @@ and the provider holds no allocation record for it; report the path to the opera
 authority `remove --discard-dirty` still requires even though it loses nothing
 here.
 
-## Linking simgit as a library
+## Linking room as a library
 
-A Rust harness can link simgit instead of running the executable. The crate
-`simgit-cli` is also the library `simgit`; with `default-features = false` it
+A Rust harness can link room instead of running the executable. The crate
+`roomtree` is also the library `room`; with `default-features = false` it
 has typed results and none of the command line, terminal or self-update code.
 Its documentation is the crate's front page (`room/src/lib.rs`). It is the code
 the executable runs, so this document's policy holds unchanged: allocate
@@ -480,8 +480,8 @@ authority, and keep what safe cleanup refuses.
 
 | Command line | Library |
 |---|---|
-| `doctor --json` identity preflight | none: the linked code is simgit |
-| `doctor --json` readiness checks | `simgit::doctor(dir)`, a `Doctor` |
+| `doctor --json` identity preflight | none: the linked code is room |
+| `doctor --json` readiness checks | `room::doctor(dir)`, a `Doctor` |
 | `add --json --ephemeral --path <path>` | `Repo::add`, with `AddOptions::ephemeral` and `path` |
 | `--attach <branch>`, `--detach` | `Checkout::Attach`, `Checkout::Detached` |
 | `--require-cow` | `AddOptions::require_cow` |
@@ -513,7 +513,7 @@ branch `add` made, never for one it attached; record it with the allocation,
 so cleanup still works after the harness restarts.
 
 [Recovery](#6-recover-a-crashed-agent) needs no executable either. `Repo::list`
-shows each worktree's lock; one whose holder is `LockHolder::Simgit` with
+shows each worktree's lock; one whose holder is `LockHolder::Room` with
 `alive: false` was left by a process that died. `Repo::unlock` clears it and,
 like the command, refuses while that process runs and refuses Git's own lock.
 Then reuse the worktree, or clean it up with `remove_if_unchanged`.
@@ -522,7 +522,7 @@ Then reuse the worktree, or clean it up with `remove_if_unchanged`.
 `older_than` it can reap a clean worktree another job is about to start in, so
 run it as maintenance, not as one job's cleanup.
 
-A repository whose simgit state a newer simgit wrote in a format the linked
+A repository whose room state a newer room wrote in a format the linked
 one does not know is refused by every operation with
 `Refusal::UnknownFormat`; see [State format](reference.md#state-format).
 `Doctor`'s `RepositoryReport::format` reports it without refusing.
@@ -532,37 +532,37 @@ the three destructive options) is in its crate documentation.
 
 ## Claude Code
 
-The simgit plugin makes Claude Code store every worktree it creates with
-simgit: copy-on-write and outside the repository. Install simgit, then the
+The room plugin makes Claude Code store every worktree it creates with
+room: copy-on-write and outside the repository. Install room, then the
 plugin:
 
 ```sh
-brew install abendrothj/tap/simgit
-claude plugin install simgit --marketplace abendrothj/simgit
+brew install abendrothj/tap/room
+claude plugin install room --marketplace abendrothj/room
 ```
 
-The plugin registers `simgit hook claude-code` for `WorktreeCreate`,
+The plugin registers `room hook claude-code` for `WorktreeCreate`,
 `WorktreeRemove`, `SubagentStop` and `SessionStart` (see
 [the `hook` reference](reference.md#hook)). `WorktreeCreate` has a 30-minute
 timeout in place of Claude Code's 600-second default, so building the first
 baseline of a large repository is not killed mid-allocation. `SessionStart`
-shows one message naming the install or upgrade command when simgit is missing
+shows one message naming the install or upgrade command when room is missing
 or too old, and, once a day at most, the
 [update notice](reference.md#update-notice) when a newer release is out. The `SubagentStop` hook runs in shell form with `|| exit 0`
 because exit 2 there stops the subagent from finishing, and an older simgit
 without `hook` exits 2.
 Remove any hand-written worktree hook when you install the plugin. Claude Code
-caches plugins by version, so the plugin's version is simgit's. Worktrees
+caches plugins by version, so the plugin's version is room's. Worktrees
 Claude Code created before the plugin (branches `worktree-<name>`) are refused
-by its remove hook; remove them with `git worktree remove` or `simgit remove`.
+by its remove hook; remove them with `git worktree remove` or `room remove`.
 
 With the plugin active the harness allocates and removes worktrees, so the
-agent must not run simgit for its own infrastructure. Behaviour, observed with
+agent must not run room for its own infrastructure. Behaviour, observed with
 Claude Code 2.1.319 (CLI and desktop app):
 
 | Claude Code action | Result | As natively? |
 |---|---|---|
-| Any worktree creation (desktop, `--worktree`, `--bg --worktree`, `EnterWorktree`, subagent) | simgit allocation, or the existing worktree for that name | yes |
+| Any worktree creation (desktop, `--worktree`, `--bg --worktree`, `EnterWorktree`, subagent) | room allocation, or the existing worktree for that name | yes |
 | `--worktree "#<n>"` | worktree at the pull request's fetched head | yes |
 | CLI exit with remove, `ExitWorktree` remove, desktop "Archive anyway", desktop cleanup | removed; uncommitted work discarded; branch dropped unless it holds unpushed commits | yes, except unpushed commits are kept |
 | `claude rm` of a background session | Claude Code refuses without calling the hook ("files that weren't checked against a repository") | yes: Claude Code's own rule for hook-created worktrees |
@@ -584,21 +584,21 @@ from native is that no commit is deleted that no other ref reaches.
   documented). If that changes, subagent cleanup finds nothing and does
   nothing.
 - The adapter knows a name's worktree by its path, the default path of
-  `simgit/<name>`, so `git switch`, `git branch -m` or a detach inside it does
+  `room-agent/<name>`, so `git switch`, `git branch -m` or a detach inside it does
   not lose it: the next create of that name returns it, and removal removes
-  it but never drops the branch it is on now, which is not simgit's. Subagent
-  cleanup still goes by the `simgit/agent-<agent_id>` branch, so a subagent
+  it but never drops the branch it is on now, which is not room's. Subagent
+  cleanup still goes by the `room-agent/agent-<agent_id>` branch, so a subagent
   worktree switched away is left for removal or a person.
 - Claude Code's periodic sweep skips hook-created worktrees. A subagent
   worktree kept dirty that later becomes clean stays until that subagent stops
-  again or a person removes it, as listed by `simgit list`.
+  again or a person removes it, as listed by `room list`.
 - A plugin's `WorktreeCreate` hook does not run for `--worktree --tmux`. Adding
   the same command to a settings file covers it; Claude Code then uses the
   settings hook's path, and the branch claim makes the plugin's duplicate return
   that same worktree. A hand-written hook that names branches differently
   cannot be deduplicated.
 - `claude --worktree "#<n>"` sends only `pr-<n>` and fetches nothing, so the
-  adapter fetches the pull request head itself. Its `simgit/pr-<n>` branch is
+  adapter fetches the pull request head itself. Its `room-agent/pr-<n>` branch is
   kept after removal, because no other local ref reaches that head.
 - `worktree.baseRef: "head"` and the 24-hour fetch of `"fresh"` are not
   reproduced; new worktrees start at `origin/HEAD` or `HEAD` without a fetch.
@@ -611,7 +611,7 @@ from native is that no commit is deleted that no other ref reaches.
 
 ## For agent guard tools
 
-A guard that decides from argv alone which simgit invocations need approval
+A guard that decides from argv alone which room invocations need approval
 can write its own rule from this section. The promise behind it — that this
 surface stays small and stable — is in
 [AGENTS.md](../AGENTS.md#what-approval-gates-depend-on).
@@ -623,20 +623,20 @@ Two flags destroy work Git cannot give back:
 | `--discard-dirty` | `remove`, `gc`, `hook` | Uncommitted and untracked files in the removed worktrees. |
 | `--delete-unmerged` | `remove`, `gc` | Branches past the merged check; it only takes effect beside `--delete-branch` (`remove`) or `--delete-branches` (`gc`). |
 
-`hook` never takes `--delete-unmerged`. It may delete a branch simgit's merged
+`hook` never takes `--delete-unmerged`. It may delete a branch room's merged
 check would keep, but only when no commit on it becomes unreachable. Flagless
 `hook` is automatic. Everything else is safe to auto-approve without them,
 except `run`, whose
 argv after `--` is the command a guard must judge — including a nested
-`simgit` there, and `update`, which replaces the simgit executable with a
+`room` there, and `update`, which replaces the room executable with a
 downloaded release: it destroys no work, but always needs approval.
 `update --check` only reports and is automatic. Nothing in configuration or
 the environment makes a command destructive.
 
-Matching is exact-word: the executable's basename is `simgit` or `sg`, the
+Matching is exact-word: the executable's basename is `room` or `simgit`, the
 subcommand is its first non-option word (the only global option is `--json`),
 and a destructive flag is a word equal to the flag that appears before any
-`--`. simgit accepts no abbreviation such as `--discard` and no `=value` form,
+`--`. room accepts no abbreviation such as `--discard` and no `=value` form,
 and a word after `--` is a positional target. A guard can exempt `--help` or
 `-h` anywhere and `gc --dry-run`, which change nothing.
 
@@ -644,22 +644,22 @@ The pitfalls are words whose final value the guard cannot see; review them
 wherever a flag could land:
 
 - **Unquoted expansions** such as `$FLAGS`, `$(cmd)`, or `` `cmd` `` split into
-  any number of words, so `simgit gc $FLAGS` or `simgit gc --prefix $PREFIX`
+  any number of words, so `room gc $FLAGS` or `room gc --prefix $PREFIX`
   can carry either flag.
 - **`"$@"` and `"${array[@]}"`** are quoted yet still expand to several words.
 - **A quoted single word** is still one word that can *be* a flag:
-  `X=--discard-dirty; simgit remove "$X"` discards the dirty worktree
-  containing the current directory. `simgit remove -- "$X"` cannot, because
+  `X=--discard-dirty; room remove "$X"` discards the dirty worktree
+  containing the current directory. `room remove -- "$X"` cannot, because
   the word is after `--`; that is the form a caller can write so a guard can
   prove an expanded target is not a flag.
-- **`xargs`** supplies words from stdin: `xargs simgit gc` splits input into
-  flags, and `xargs -I {} simgit remove {}` substitutes each whole input line,
-  which can be `--discard-dirty`. To find the nested `simgit` at all, the
+- **`xargs`** supplies words from stdin: `xargs room gc` splits input into
+  flags, and `xargs -I {} room remove {}` substitutes each whole input line,
+  which can be `--discard-dirty`. To find the nested `room` at all, the
   guard must know which `xargs` options take a value (`-I {}`, `-a FILE`,
   `-L 1`, `-P 4`); options are case-sensitive, and `-i` does not take a
   separate value where `-I` does, so never case-fold argv.
 - **Wrappers** such as `env`, `command`, `exec`, `timeout`, `nice`, `sudo`,
-  `sh -c '…'`, and `simgit run -- …` put the real invocation further along;
+  `sh -c '…'`, and `room run -- …` put the real invocation further along;
   `eval` and `sh -c "$CMD"` hide it entirely.
 
 When a guard cannot resolve one of these, it should require approval rather

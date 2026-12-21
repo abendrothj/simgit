@@ -1,10 +1,10 @@
-# Contributing to simgit
+# Contributing to room
 
 ## Getting started
 
 ```bash
-git clone https://github.com/abendrothj/simgit.git
-cd simgit
+git clone https://github.com/abendrothj/room.git
+cd room
 cargo build --workspace
 cargo test --workspace
 ```
@@ -19,18 +19,18 @@ You'll need:
 ## Project structure
 
 ```
-simgit/
-├── room/             the CLI — `simgit doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`
+room/
+├── room/             the CLI — `room doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`
 │   ├── src/lib.rs                 the library's front page and public exports
-│   ├── src/bin/simgit.rs          canonical binary — one-line wrapper
-│   ├── src/bin/sg.rs              `sg` alias — same code, one-line wrapper
+│   ├── src/bin/room.rs            the `room` binary — one-line wrapper
+│   ├── src/bin/simgit.rs          `simgit` alias, the old name — one-line wrapper
 │   ├── src/worktree/              the library: `mod.rs` (`Repo`), one module per operation
 │   │                              (add, remove, registry for list, reuse for run's workspaces,
 │   │                              maintenance, locks, doctor, fetch), errors, repo discovery,
 │   │                              CoW/overlay/index backends
 │   ├── src/cli/                   the command line (`cli` feature): parser and dispatch,
 │   │                              output, `launch.rs` (run), `hook.rs` (Claude Code adapter)
-│   ├── src/cli/update/            `simgit update`, release verification, the update notice
+│   ├── src/cli/update/            `room update`, release verification, the update notice
 │   └── tests/                     CLI workflow, installer, and `claude_code_hook.rs` tests
 ├── .claude-plugin/   Claude Code plugin manifest and marketplace entry
 ├── integrations/     `claude-code/hooks.json`, the hooks the plugin registers
@@ -41,11 +41,11 @@ simgit/
 
 ## Finding something to work on
 
-Issues labeled [good first issue](https://github.com/abendrothj/simgit/labels/good%20first%20issue) are designed for newcomers — no deep codebase knowledge needed. Issues labeled [help wanted](https://github.com/abendrothj/simgit/labels/help%20wanted) are higher-effort features we'd love help with.
+Issues labeled [good first issue](https://github.com/abendrothj/room/labels/good%20first%20issue) are designed for newcomers — no deep codebase knowledge needed. Issues labeled [help wanted](https://github.com/abendrothj/room/labels/help%20wanted) are higher-effort features we'd love help with.
 
 ## Architecture overview
 
-simgit is a small CLI that creates real Git linked worktrees populated via
+room is a small CLI that creates real Git linked worktrees populated via
 filesystem copy-on-write. It has no daemon and no runtime services — each
 invocation shells out to `git` and, where supported, populates the working tree
 via `clonefile`/reflink or a `fuse-overlayfs` mount from a cached baseline. Each
@@ -54,7 +54,7 @@ the command line in `room/src/cli/` only parses, calls it and prints;
 filesystem-specific CoW baseline and overlay recovery logic lives in the
 adjacent backend modules.
 
-`simgit run` is a single flat verb — there is no nested `worktree` namespace.
+`room run` is a single flat verb — there is no nested `worktree` namespace.
 `room/src/cli/launch.rs` handles workspace selection and child
 execution; it never stores a preferred harness. Omitting the branch opens a
 terminal-only picker; scripts must pass a branch and `--` before the command.
@@ -62,7 +62,7 @@ New workspaces are persistent; disposable runs opt in with `--ephemeral`. `gc`
 requires `--include-persistent` to select persistent workspaces.
 
 `run` holds a lock on its workspace for the child's lifetime, recording the
-launcher's PID. `simgit unlock` is the recovery verb for a lock a killed
+launcher's PID. `room unlock` is the recovery verb for a lock a killed
 launcher stranded. It has no override flag by design: the correct answer to a
 live owner is to stop that process. Which locks it clears and which it refuses
 are in [the reference](docs/reference.md#run-locks-and-recovery).
@@ -75,7 +75,7 @@ a baseline and taken exclusively, without waiting, by `prune` to drop one. The
 branch claim and the cache lock are OS file locks that die with their process;
 new locks should follow that pattern or fail fast, never block indefinitely.
 
-`simgit doctor` is the preflight command agents and harnesses read before they
+`room doctor` is the preflight command agents and harnesses read before they
 start work. It runs anywhere: identity, version, filesystem, and CoW support
 are always reported, and the repository-dependent diagnostics are `null`
 outside a Git worktree. Inside a repository it reports the repository context
@@ -94,7 +94,7 @@ case; see [removal and unlock](docs/reference.md#removal-and-unlock-semantics).
 
 The overlay path only activates on Linux with `fuse-overlayfs`; it can't run on
 macOS, so it's covered by `tests/overlay_integration.sh` in the `overlay-linux`
-CI job. `SIMGIT_POPULATE=reflink|overlay|checkout` forces a populate mode.
+CI job. `ROOM_POPULATE=reflink|overlay|checkout` forces a populate mode.
 
 (An earlier daemon-based architecture — session manager, borrow registry, delta
 store, RPC server, VFS backends — was retired; see the README "History"
@@ -123,18 +123,19 @@ section and Git history.)
 
 ## Releasing
 
-Published as `simgit-cli` on crates.io. The crate ships two binaries: `simgit`
-(canonical) and `sg`, an equivalent alias built from the same code.
+Published as `roomtree` on crates.io (`room` is taken there). The crate is the
+library `room` and ships two binaries: `room` and `simgit`, room's old name,
+kept as an alias for a release or two.
 
-Releases are signed. The release workflow signs `SHA256SUMS` with the
-minisign secret key in the Actions secret `MINISIGN_SECRET_KEY`, and refuses
-to publish unless the signature verifies against `room/minisign.pub`, the key
-every simgit since 0.5.0 trusts. Keep an offline backup of the secret key:
-without it no installed simgit can verify a new release, and every
-`simgit update` user must reinstall by hand. To change keys, first release a
-version that trusts both the old and new key while still signing with the
-old one, then switch the secret. Release builds set `SIMGIT_RELEASE_BUILD`,
-which is how `simgit update` tells a release binary from a source build.
+Releases are signed. The release workflow signs `SHA256SUMS` with the minisign
+secret key in the Actions secret `MINISIGN_SECRET_KEY`, and refuses to publish
+unless the signature verifies against `room/minisign.pub`, the key every simgit
+since 0.5.0, and every room, trusts. Keep an offline backup of the secret key:
+without it no installed room can verify a new release, and every `room update`
+user must reinstall by hand. To change keys, first release a version that
+trusts both the old and new key while still signing with the old one, then
+switch the secret. Release builds set `ROOM_RELEASE_BUILD`, which is how `room
+update` tells a release binary from a source build.
 
 1. Bump `version` in the workspace `Cargo.toml`, `cargo build` to refresh the lockfile, commit.
    The Claude Code plugin ships from the same commit. Bump `version` in
@@ -150,16 +151,16 @@ which is how `simgit update` tells a release binary from a source build.
    whose commit is not on `main` or has no successful CI run, reruns the gates
    above and `cargo package`, builds the four targets (`aarch64`/`x86_64` ×
    macOS/Linux), smoke-tests the native archives, packages both binaries into
-   each `sg-<target>.tar.gz`, and writes a `SHA256SUMS` manifest covering all
+   each `room-<target>.tar.gz`, and writes a `SHA256SUMS` manifest covering all
    four. It stages them on a draft release, checks what GitHub serves against
    the manifest, and only then publishes. A rerun refuses a release that is
    already published. `install.sh` verifies that manifest before extracting,
    so never edit or replace release assets by hand.
-3. `cargo publish -p simgit-cli`.
-4. Homebrew: `packaging/homebrew/simgit.rb` installs `simgit` with an `sg`
+3. `cargo publish -p roomtree`.
+4. Homebrew: `packaging/homebrew/room.rb` installs `room` with a `simgit`
    symlink; refresh its `url`/`sha256` for the new tag
    (`curl -sL <tarball> | shasum -a 256`) and copy it into the
-   `abendrothj/homebrew-tap` repo's `Formula/simgit.rb`.
+   `abendrothj/homebrew-tap` repo's `Formula/room.rb`.
 5. Move the `ref` in `.claude-plugin/marketplace.json` to the new tag, only after
    the Homebrew formula serves that release, so the plugin never gets ahead of
    brew.
