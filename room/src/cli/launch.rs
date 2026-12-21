@@ -23,7 +23,7 @@ pub struct WorktreeRun {
     pub branch: Option<String>,
 
     /// Worktree path. Defaults to a slug of the branch under
-    /// `../.simgit/<repo>/`.
+    /// `../.room/<repo>/`.
     #[arg(long)]
     pub path: Option<PathBuf>,
 

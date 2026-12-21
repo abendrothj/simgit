@@ -24,7 +24,7 @@ pub struct AddArgs {
     pub attach: bool,
 
     /// Worktree path. Defaults to a slug of the branch under
-    /// `../.simgit/<repo>/`.
+    /// `../.room/<repo>/`.
     #[arg(long, value_name = "PATH")]
     pub path: Option<PathBuf>,
 

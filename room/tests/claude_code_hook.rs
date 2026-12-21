@@ -344,8 +344,12 @@ fn branch_of(path: &Path) -> String {
         .to_owned()
 }
 
-fn simgit_refs(repo: &Path) -> String {
-    git(repo, &["for-each-ref", "refs/heads/simgit"])
+/// Branches in the hook's namespace, or in simgit's before the rename.
+fn hook_refs(repo: &Path) -> String {
+    git(
+        repo,
+        &["for-each-ref", "refs/heads/room-agent", "refs/heads/simgit"],
+    )
 }
 
 #[test]
@@ -712,7 +716,7 @@ fn invalid_names_fail_cleanly() {
         assert_eq!(output.status.code(), Some(1), "{name}: {}", stderr(&output));
         assert!(output.stdout.is_empty(), "{name}");
     }
-    assert_eq!(simgit_refs(&fixture.repo), "");
+    assert_eq!(hook_refs(&fixture.repo), "");
     assert!(!fixture.root.join(".room").exists());
 }
 
@@ -792,7 +796,7 @@ fn create_uses_project_dir_not_payload_cwd() {
     let output = fixture.hook(&[], create_payload("s5", &other.join("sub")));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);
-    assert_eq!(simgit_refs(&other), "");
+    assert_eq!(hook_refs(&other), "");
     assert_eq!(branch_of(&path), "room-agent/s5");
     assert!(git(&fixture.repo, &["worktree", "list", "--porcelain"]).contains("room-agent/s5"));
 }
@@ -948,7 +952,7 @@ fn pr_name_fails_when_neither_ref_exists() {
         "{}",
         stderr(&output)
     );
-    assert_eq!(simgit_refs(&fixture.repo), "");
+    assert_eq!(hook_refs(&fixture.repo), "");
     assert_eq!(fixture.snapshot(), before);
 }
 
@@ -1332,7 +1336,7 @@ fn oversized_pr_number_is_not_replaced_by_the_base() {
         "{}",
         stderr(&output)
     );
-    assert_eq!(simgit_refs(&fixture.repo), "");
+    assert_eq!(hook_refs(&fixture.repo), "");
     assert_eq!(fixture.snapshot(), before);
 }
 
