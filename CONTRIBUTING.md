@@ -21,14 +21,16 @@ You'll need:
 ```
 simgit/
 ├── sg/               the CLI — `simgit doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`
-│   ├── src/lib.rs                 CLI surface (`run_cli`), parser and dispatch
+│   ├── src/lib.rs                 the library's front page and public exports
 │   ├── src/bin/simgit.rs          canonical binary — one-line wrapper
 │   ├── src/bin/sg.rs              `sg` alias — same code, one-line wrapper
-│   ├── src/commands/worktree/     `mod.rs` (shared types), one module per command (add,
-│   │                              remove, registry for list, launch for run, maintenance,
-│   │                              locks, doctor), repo discovery, CoW/overlay/index backends,
-│   │                              `hook.rs` (Claude Code adapter)
-│   ├── src/commands/update/       `simgit update`, release verification, the update notice
+│   ├── src/worktree/              the library: `mod.rs` (`Repo`), one module per operation
+│   │                              (add, remove, registry for list, reuse for run's workspaces,
+│   │                              maintenance, locks, doctor, fetch), errors, repo discovery,
+│   │                              CoW/overlay/index backends
+│   ├── src/cli/                   the command line (`cli` feature): parser and dispatch,
+│   │                              output, `launch.rs` (run), `hook.rs` (Claude Code adapter)
+│   ├── src/cli/update/            `simgit update`, release verification, the update notice
 │   └── tests/                     CLI workflow, installer, and `claude_code_hook.rs` tests
 ├── skills/           `simgit-worktrees` agent skill
 ├── .claude-plugin/   Claude Code and Codex plugin manifest and marketplace entry
@@ -48,12 +50,13 @@ simgit is a small CLI that creates real Git linked worktrees populated via
 filesystem copy-on-write. It has no daemon and no runtime services — each
 invocation shells out to `git` and, where supported, populates the working tree
 via `clonefile`/reflink or a `fuse-overlayfs` mount from a cached baseline. Each
-command lives in its own module under `sg/src/commands/worktree/`;
+operation lives in its own module under the library, `sg/src/worktree/`, and
+the command line in `sg/src/cli/` only parses, calls it and prints;
 filesystem-specific CoW baseline and overlay recovery logic lives in the
 adjacent backend modules.
 
 `simgit run` is a single flat verb — there is no nested `worktree` namespace.
-`sg/src/commands/worktree/launch.rs` handles workspace selection and child
+`sg/src/cli/launch.rs` handles workspace selection and child
 execution; it never stores a preferred harness. Omitting the branch opens a
 terminal-only picker; scripts must pass a branch and `--` before the command.
 New workspaces are persistent; disposable runs opt in with `--ephemeral`. `gc`
@@ -66,9 +69,9 @@ live owner is to stop that process. Which locks it clears and which it refuses
 are in [the reference](docs/reference.md#run-locks-and-recovery).
 
 Allocation is guarded by locks that need no recovery verb. `PathClaim` and
-`BranchClaim` in `sg/src/commands/worktree/locks.rs` let one allocation at a
+`BranchClaim` in `sg/src/worktree/locks.rs` let one allocation at a
 time hold a destination path or a branch, and `BaselineCacheLock` in
-`sg/src/commands/worktree/cow.rs` is held shared by an allocation while it uses
+`sg/src/worktree/cow.rs` is held shared by an allocation while it uses
 a baseline and taken exclusively, without waiting, by `prune` to drop one. The
 branch claim and the cache lock are OS file locks that die with their process;
 new locks should follow that pattern or fail fast, never block indefinitely.
