@@ -564,6 +564,28 @@ fn an_unrelated_room_or_simgit_is_never_replaced() {
     assert!(release.install.join("room").exists());
 }
 
+/// Something at `room` or `simgit` that is no file, such as a directory or a
+/// FIFO a read would hang on, is refused without being read.
+#[test]
+fn a_room_or_simgit_that_is_no_file_is_refused_unread() {
+    let release = Release::new();
+    fs::create_dir_all(&release.install).unwrap();
+    let mkfifo = Command::new("mkfifo")
+        .arg(release.install.join("room"))
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    fs::create_dir(release.install.join("simgit")).unwrap();
+    let refused = release.install("v0.0.0");
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("is not a regular file"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(release.install.join("simgit").is_dir());
+}
+
 /// Scripts written for simgit keep working: each `SIMGIT_` setting is read
 /// when its `ROOM_` name is unset.
 #[test]

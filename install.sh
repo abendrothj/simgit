@@ -186,6 +186,8 @@ cmp -s "$canonical" "$alias" ||
 for name in room simgit; do
 	dest="$INSTALL_DIR/$name"
 	if [ -e "$dest" ] || [ -L "$dest" ]; then
+		[ -f "$dest" ] ||
+			die "$dest is not a regular file; move it away or set ROOM_INSTALL_DIR"
 		LC_ALL=C grep -q -F cleanup_token "$dest" 2>/dev/null ||
 			die "$dest is not room or simgit; move it away or set ROOM_INSTALL_DIR"
 	fi

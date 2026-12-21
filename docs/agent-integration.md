@@ -107,8 +107,9 @@ refuses to install unless the archive's exact entry verifies and the staged
 binary's `--version` equals the requested tag without its leading `v`. It
 installs both `room` and the `simgit` alias into `~/.local/bin` by default;
 `ROOM_INSTALL_DIR` selects another directory. A `room` or `simgit` already
-there is replaced only when it is an earlier room or simgit (0.3 or later);
-anything else is refused and left alone. It does not edit shell startup
+there is replaced only when it reads as an earlier room or simgit (0.3 or
+later, by a string every such release holds); anything else, including a
+directory or other non-file, is refused and left alone. It does not edit shell startup
 files. Its own comment header shows the `curl … | sh` one-liner as a
 convenience form; ignore it. Reading that header is exactly what the
 inspection step above is for, and the download-inspect-run sequence is the
