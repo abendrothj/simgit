@@ -608,9 +608,10 @@ pub(super) fn remove_read_lock(
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub struct Unlocked {
-    /// The worktree, symlinks resolved; `None` when nothing is at the target.
-    /// A directory that is no registered worktree is named too, with
-    /// `was_locked` false: there was no lock of its own to clear.
+    /// The worktree, symlinks resolved; `None` when the target names no
+    /// worktree and nothing is there. A registered worktree whose directory
+    /// was deleted by hand is still named, and so is a directory that is no
+    /// registered worktree, with `was_locked` false: it had no lock to clear.
     pub path: Option<PathBuf>,
     /// A lock was there, and is cleared.
     pub was_locked: bool,
