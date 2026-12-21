@@ -444,6 +444,13 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         Outcome::Kept(Kept::UnreachedCommits { branch }) => {
             bail!("{branch} holds unpushed commits; keeping it")
         }
+        Outcome::Kept(Kept::Unmounted) => {
+            bail!(
+                "{} is an overlay whose mount is gone; keeping it. Run `simgit repair` \
+                 to mount it again",
+                worktree.path.display()
+            )
+        }
         Outcome::Kept(Kept::Locked { holder, unfinished }) => {
             let path = worktree.path;
             let refusal = Refusal::Locked {

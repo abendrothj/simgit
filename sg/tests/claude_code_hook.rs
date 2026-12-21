@@ -2051,6 +2051,35 @@ fn stop_removes_a_clean_subagent_worktree_and_its_branch() {
     assert!(!branch_exists(&fixture.repo, "simgit/agent-a1"));
 }
 
+/// An overlay whose mount is gone keeps its work out of view in the upper
+/// layer: SubagentStop keeps it and says to remount it.
+#[test]
+fn stop_keeps_an_overlay_whose_mount_is_gone_and_says_so() {
+    let fixture = HookFixture::new();
+    let path = create_subagent_worktree(&fixture, "a9");
+    let admin = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    let overlay = fixture.repo.join(".git/simgit/overlays/a9");
+    fs::create_dir_all(overlay.join("upper")).expect("mkdir");
+    fs::write(overlay.join("upper/work.txt"), "work\n").expect("write");
+    let marker = json!({ "overlay_dir": overlay, "lower": null });
+    fs::write(
+        Path::new(admin.trim()).join("simgit-overlay"),
+        marker.to_string(),
+    )
+    .expect("mark overlay");
+    fs::remove_file(path.join(".git")).expect("unmount");
+    let output = fixture.hook(&[], stop_payload("a9", &fixture.repo));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("simgit repair"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(path.is_dir());
+    assert!(overlay.join("upper/work.txt").is_file());
+    assert!(branch_exists(&fixture.repo, "simgit/agent-a9"));
+}
+
 #[test]
 fn stop_keeps_a_dirty_subagent_worktree() {
     let fixture = HookFixture::new();
