@@ -2,8 +2,8 @@ use super::add::select_populate_mode;
 use super::registry::{git_worktree_list, stale_worktree_registrations};
 use super::repo::{
     absolute_path, check_format, default_worktree_path, discover_repo, enclosing_working_tree,
-    filesystem_name, lexical_normalize, nearest_existing_directory, resolved_path, state_dir,
-    state_format,
+    filesystem_name, git_output_common, lexical_normalize, nearest_existing_directory,
+    resolved_path, state_dir, state_format,
 };
 use super::{cow, Mode, RepoContext};
 use anyhow::{Context, Result};
@@ -110,7 +110,12 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
             Err(error) => (None, Some(format!("{error:#}"))),
         },
     };
-    let git_worktree = git_worktree_list(repo)?;
+    // The registry lock lives in the state too: a newer format's list is read
+    // without it.
+    let git_worktree = match refused {
+        None => git_worktree_list(repo)?,
+        Some(_) => git_output_common(repo, ["worktree", "list", "--porcelain", "-z"])?,
+    };
     let git_worktree_supported = git_worktree.status.success();
     let stale_registrations = if git_worktree_supported {
         stale_worktree_registrations(&git_worktree.stdout)
@@ -234,6 +239,7 @@ mod tests {
         assert_eq!(repository.format, Some(2));
         assert!(repository.baseline_cache.retained.is_empty());
         assert!(!state.join("clone-probes").exists());
+        assert!(!state.join("claims").exists());
         Ok(())
     }
 
