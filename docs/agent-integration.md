@@ -18,9 +18,9 @@ Paste the following block verbatim into `AGENTS.md`:
 - The agent harness owns simgit executable discovery, identity preflight,
   worktree allocation, agent launch, and cleanup. Agents must not orchestrate
   this infrastructure when the harness provides the simgit allocator/provider.
-- Use the global `--json` flag for preflight and allocation. Prefer `command -v
-  simgit`, fall back to `command -v sg`, and accept the selected executable only
-  after its top-level `doctor --json` output identifies it as simgit.
+- Use the global `--json` flag for preflight and allocation. Accept the
+  executable `command -v simgit` finds only after its top-level
+  `doctor --json` output identifies it as simgit.
 - Allocate every agent worktree outside the source repository. Launch the agent
   with its working directory set to the absolute `path` returned by
   `simgit add --json`.
@@ -144,49 +144,21 @@ adapter permission to discard dirty files or unmerged commits.
 
 ### 1. Discover and verify the executable
 
-For each provider startup, resolve the executable without trusting a possibly
-colliding command name:
-1. Select `command -v simgit` when present, otherwise `command -v sg`.
-   Reject a shell function or alias; some shells return a path relative to
-   their current directory, so resolve it to an absolute executable path
-   *before* changing directories.
-2. If neither exists or the result is not an executable file, stop and report
-   that simgit is unavailable; installation still requires approval.
-3. Invoke the resolved path with the top-level command `doctor --json`. This
-   step needs no repository; run it wherever the provider starts.
-4. Parse JSON and require the top-level field `"identity": "simgit"` and a
-   top-level `"version": "<semver>"` containing a valid semantic version.
-   Reject malformed output, a missing or different identity, or a missing or
-   invalid version. The alias must report the same simgit identity; selecting a
-   binary merely named `simgit` or `sg` is not sufficient. Refuse a version
-   older than the one whose behaviour the provider relies on, as the Claude
-   Code plugin does with `hook --requires`.
-5. Only then, run `doctor --json` again from the source repository the
-   allocation will serve, and validate the repository diagnostics below.
-
-A shell provider can express steps 1 through 5 directly:
+Resolve `command -v simgit` to an absolute path of an executable file before
+changing directories: some shells return a relative path, and a shell alias or
+function does not count. Run that path as `doctor --json`, which needs no
+repository, and require the top-level `"identity": "simgit"` and a valid
+semantic `version` no older than the one the provider relies on, as the Claude
+Code plugin does with `hook --requires`. A program merely named `simgit` is not
+enough. Then run `doctor --json` again from the source repository the
+allocation will serve and validate the diagnostics below. If nothing passes,
+report simgit unavailable; installing it needs approval.
 
 ```sh
-if SIMGIT_BIN="$(command -v simgit 2>/dev/null)"; then
-  :
-elif SIMGIT_BIN="$(command -v sg 2>/dev/null)"; then
-  :
-else
-  echo "simgit is not installed" >&2
-  exit 1
-fi
-
-case "$SIMGIT_BIN" in
-  /*) ;;
-  */*) SIMGIT_BIN="$(cd -P "${SIMGIT_BIN%/*}" && pwd -P)/${SIMGIT_BIN##*/}" ;;
-  *) echo "simgit discovery did not return an executable path" >&2; exit 1 ;;
-esac
-[ -f "$SIMGIT_BIN" ] && [ -x "$SIMGIT_BIN" ] ||
-  { echo "simgit is not an executable file: $SIMGIT_BIN" >&2; exit 1; }
-
-doctor_json="$("$SIMGIT_BIN" doctor --json)" || exit
-printf '%s\n' "$doctor_json" | jq -e '.identity == "simgit"' >/dev/null ||
-  { echo "command identity mismatch: $SIMGIT_BIN" >&2; exit 1; }
+bin="$(command -v simgit)" || exit 1
+case "$bin" in /*) ;; */*) bin="$(cd -P "${bin%/*}" && pwd -P)/${bin##*/}" ;; *) exit 1 ;; esac
+[ -f "$bin" ] && [ -x "$bin" ] || exit 1
+"$bin" doctor --json | jq -e '.identity == "simgit"' >/dev/null || exit 1
 ```
 
 `doctor --json` is the authoritative preflight. It emits one object whose
@@ -210,7 +182,7 @@ fields are the contract the provider validates:
 | `baseline_cache` | object or null | `root` (string), `retained` (array with the base-commit oid of each cached baseline; an oid repeats when its commit has baselines for different checkout settings), `retained_count` (integer), `retained_bytes` (integer). |
 
 The first five fields are identity and machine capability. They are always
-present, with or without a repository; steps 3 and 4 above validate the
+present, with or without a repository; the check above validates the
 identity and version among them. The remaining fields are repository
 diagnostics, reported when `doctor` runs inside a Git worktree: the repository
 and its common Git ownership, the populate mode, the default worktree root

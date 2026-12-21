@@ -205,9 +205,9 @@ second copy.
 - The agent harness owns simgit executable discovery, identity preflight,
   worktree allocation, agent launch, and cleanup. Agents must not orchestrate
   this infrastructure when the harness provides the simgit allocator/provider.
-- Use the global `--json` flag for preflight and allocation. Prefer `command -v
-  simgit`, fall back to `command -v sg`, and accept the selected executable only
-  after its top-level `doctor --json` output identifies it as simgit.
+- Use the global `--json` flag for preflight and allocation. Accept the
+  executable `command -v simgit` finds only after its top-level
+  `doctor --json` output identifies it as simgit.
 - Allocate every agent worktree outside the source repository. Launch the agent
   with its working directory set to the absolute `path` returned by
   `simgit add --json`.

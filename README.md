@@ -292,7 +292,7 @@ Linux-only fallback.
 
 A harness owns discovery, allocation, launch, and cleanup. `doctor --json` is
 the preflight: run it anywhere to gate acceptance on its `identity` field before
-trusting a command merely named `simgit` or `sg`, then again inside the source
+trusting a command merely named `simgit`, then again inside the source
 repository for the readiness diagnostics. `add --json` is the allocation: launch
 the agent with its working directory set to the returned absolute `path`, keep
 the returned `cleanup_token` for safe removal, and mark disposable automation
