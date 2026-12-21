@@ -4,7 +4,7 @@ use super::locks::remove_dead_pending;
 use super::locks::{lock_present, lock_state, RegistryLock};
 use super::registry::{
     admin_dirs, admin_head, admin_is_ephemeral, list_worktrees, registration_gone, worktree_dirty,
-    worktree_idle, AdminHead,
+    worktree_idle, worktree_path_for_branch, AdminHead,
 };
 use super::remove::{
     admin_holds_uncommitted, head_unreached, registration_holds_uncommitted, teardown_worktree,
@@ -580,6 +580,78 @@ pub(super) fn delete_branch_unguarded(repo: &RepoContext, branch: &str, force: b
         return Err(Refused::new(repo, Refusal::Unmerged { branch }).into());
     }
     Err(git_failure("delete worktree branch", &output))
+}
+
+/// Whether `branch` holds a commit that no other ref reaches: whether no ref
+/// but the branch contains its tip. A symbolic ref to the branch (or to such a
+/// ref) is the branch again and reaches nothing more. Worktrees' `HEAD`s are
+/// not refs, so a detached `HEAD` alone never counts as reaching it.
+pub(crate) fn holds_unreached_commits(repo: &RepoContext, branch: &str) -> Result<bool> {
+    let branch_ref = format!("refs/heads/{branch}");
+    let output = git_output_common(
+        repo,
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "--contains",
+            &branch_ref,
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(git_failure("look for unreached commits", &output));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let refs: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .collect();
+    // The branch and the symbolic refs that lead to it, however indirectly.
+    let mut same = vec![branch_ref.as_str()];
+    while let Some(&(name, _)) = refs
+        .iter()
+        .find(|(name, target)| !same.contains(name) && same.contains(target))
+    {
+        same.push(name);
+    }
+    Ok(refs.iter().all(|(name, _)| same.contains(name)))
+}
+
+/// The commit `branch` points at, or `None` when there is no such branch.
+pub(crate) fn branch_tip(repo: &RepoContext, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}");
+    let output = git_output_common(repo, ["rev-parse", "--verify", "--quiet", &reference])?;
+    match output.status.code() {
+        Some(0) => Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )),
+        Some(1) => Ok(None),
+        _ => Err(git_failure("look up branch", &output)),
+    }
+}
+
+/// Delete `branch` when deleting it loses no commit; returns whether it did.
+/// The delete names the tip read before the check, so a commit that lands in
+/// between makes Git refuse it and the branch stays.
+pub(crate) fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result<bool> {
+    if branch == "main" || branch == "master" {
+        bail!("refusing to delete primary branch '{branch}'");
+    }
+    let Some(tip) = branch_tip(repo, branch)? else {
+        return Ok(false);
+    };
+    // `update-ref` does not check worktrees as `branch -d` does, so look here.
+    if holds_unreached_commits(repo, branch)? || worktree_path_for_branch(repo, branch)?.is_some() {
+        return Ok(false);
+    }
+    let reference = format!("refs/heads/{branch}");
+    let deleted = git_output_common(repo, ["update-ref", "-d", &reference, &tip])?;
+    if deleted.status.success() {
+        return Ok(true);
+    }
+    if branch_tip(repo, branch)?.as_deref() != Some(tip.as_str()) {
+        return Ok(false);
+    }
+    Err(git_failure("delete worktree branch", &deleted))
 }
 
 /// Parse a compact duration like `90s`, `30m`, `24h`, `7d`. A bare number is

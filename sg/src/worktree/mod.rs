@@ -14,7 +14,7 @@ pub(crate) mod error;
 pub(crate) mod fetch;
 mod index;
 pub(crate) mod locks;
-mod maintenance;
+pub(crate) mod maintenance;
 pub(crate) mod overlay;
 pub(crate) mod registry;
 pub(crate) mod remove;
