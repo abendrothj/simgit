@@ -582,6 +582,11 @@ Then reuse the worktree, or clean it up with `remove_if_unchanged`.
 `older_than` it can reap a clean worktree another job is about to start in, so
 run it as maintenance, not as one job's cleanup.
 
+A repository whose simgit state a newer simgit wrote in a format the linked
+one does not know is refused by every operation with
+`Refusal::UnknownFormat`; see [State format](reference.md#state-format).
+`Doctor`'s `RepositoryReport::format` reports it without refusing.
+
 The library's own contract (absolute paths, the environment it reads, threads,
 the three destructive options) is in its crate documentation.
 

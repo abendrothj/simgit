@@ -633,6 +633,22 @@ Compare the retained baseline cost directly with the marginal cost of each
 additional worktree; the savings depend on repository shape, not a fixed
 multiplier.
 
+## State format
+
+`.git/simgit/format` names the layout of simgit's state in a repository, as
+one number. Without the file the state is format 1, the layout of every
+release so far, and nothing writes the file yet. A future simgit that changes
+the layout incompatibly will write a higher number; every simgit after 0.5.0
+then refuses the repository before touching it, `hook` events included:
+
+```text
+this repository's simgit state is format 2; this simgit (X.Y.Z) knows up to 1; upgrade simgit
+```
+
+`doctor` still runs. State a release only adds, which older versions ignore,
+keeps the number. simgit 0.5.0 and older do not read the file and cannot
+refuse, so upgrade every simgit that shares a repository together.
+
 ## `update`
 
 `simgit update --check` reports the running version, the latest release and

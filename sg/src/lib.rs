@@ -86,6 +86,10 @@
 //! - `gc` is a sweep of the whole repository: with a short
 //!   [`GcOptions::older_than`] it can reap a clean worktree another caller is
 //!   about to start work in. Run it as maintenance, not after each job.
+//! - Every operation first checks the format of the repository's simgit
+//!   state, one file read, and refuses one written by a newer simgit with
+//!   [`Refusal::UnknownFormat`]. A long-lived [`Repo`] is checked again on
+//!   each call.
 //! - Public types are `#[non_exhaustive]`: new fields and variants are not
 //!   breaking changes. So are the struct variants of the result and error
 //!   types (`Refusal`, `LockHolder`, `Outcome`, `Kept`, `Warning`): match
