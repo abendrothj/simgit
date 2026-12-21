@@ -220,7 +220,8 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     };
     let template = WorktreeAdd {
         branch: Some(branch),
-        path: None,
+        // The library would place it from the process's directory.
+        path: Some(home.clone()),
         sparse: Vec::new(),
         base,
         require_cow: false,
@@ -262,14 +263,18 @@ fn registered_at(repo: &RepoContext, path: &Path) -> Result<Option<WorktreeEntry
         .find(|entry| canonical_path(&entry.path) == path))
 }
 
-/// Where `WorktreeCreate` allocates `branch`: `create_worktree`'s default path
-/// from the main checkout.
+/// Where `WorktreeCreate` allocates `branch`: `create_worktree`'s default path,
+/// except that a relative `SIMGIT_WORKTREE_ROOT` names a directory from the
+/// main checkout, not from wherever Claude Code started the hook.
 fn allocation_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
-    Ok(canonical_path(
-        &repo
+    let path = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
+        Some(root) if !root.is_empty() && Path::new(&root).is_relative() => repo
             .main_worktree
-            .join(default_worktree_path(repo, branch)?),
-    ))
+            .join(root)
+            .join(safe_path_component(branch)),
+        _ => default_worktree_path(repo, branch)?,
+    };
+    Ok(canonical_path(&path))
 }
 
 /// The `simgit/<name>` branch whose allocation path is `path`, whatever branch
