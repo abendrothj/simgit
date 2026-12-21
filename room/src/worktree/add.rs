@@ -11,7 +11,7 @@ use super::remove::{remove_worktree_force, teardown_worktree, BranchOrigin};
 use super::repo::{
     canonical_path, default_worktree_path, enclosing_working_tree, git_command_at,
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
-    resolve_commit, run_command, run_git_at, utf8_path,
+    resolve_commit, run_command, run_git_at, setting, utf8_path,
 };
 use super::{cow, index, overlay, Mode, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
@@ -334,27 +334,27 @@ pub(crate) fn refuse_occupied(repo: &RepoContext, target: &Path) -> Result<()> {
 }
 
 /// Choose how to populate the worktree. Prefers per-file reflink, then
-/// fuse-overlayfs, then a plain checkout. `SIMGIT_POPULATE` (reflink | overlay |
+/// fuse-overlayfs, then a plain checkout. `ROOM_POPULATE` (reflink | overlay |
 /// checkout) forces a specific mode and errors if it is unavailable.
 pub(crate) fn select_populate_mode(
     repo: &RepoContext,
     target_parent: &Path,
     require_cow: bool,
 ) -> Result<Mode> {
-    if let Ok(forced) = std::env::var("SIMGIT_POPULATE") {
-        return match forced.to_lowercase().as_str() {
+    if let Some((variable, forced)) = setting("POPULATE") {
+        return match forced.to_string_lossy().to_lowercase().as_str() {
             "reflink" | "cow" | "cow-clone" => {
                 if cow::clone_supported(&repo.common_git_dir, target_parent)? {
                     Ok(Mode::CowClone)
                 } else {
-                    bail!("SIMGIT_POPULATE=reflink but reflink cloning is unsupported here")
+                    bail!("{variable}=reflink but reflink cloning is unsupported here")
                 }
             }
             "overlay" => {
                 if overlay::supported() {
                     Ok(Mode::Overlay)
                 } else {
-                    bail!("SIMGIT_POPULATE=overlay but fuse-overlayfs is not installed")
+                    bail!("{variable}=overlay but fuse-overlayfs is not installed")
                 }
             }
             "checkout" | "git-checkout" => {
@@ -363,7 +363,7 @@ pub(crate) fn select_populate_mode(
                 }
                 Ok(Mode::GitCheckout)
             }
-            other => bail!("unknown SIMGIT_POPULATE={other} (use reflink, overlay, or checkout)"),
+            other => bail!("unknown {variable}={other} (use reflink, overlay, or checkout)"),
         };
     }
 

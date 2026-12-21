@@ -33,6 +33,6 @@ fi
 sudo chown "$(id -u):$(id -g)" "$mnt"
 mkdir -p "$mnt/tmp"
 export TMPDIR="$mnt/tmp"
-export SIMGIT_REQUIRE_REFLINK=1
-export SIMGIT_POPULATE=reflink
+export ROOM_REQUIRE_REFLINK=1
+export ROOM_POPULATE=reflink
 cargo test --all --locked

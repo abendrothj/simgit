@@ -20,7 +20,7 @@ fn list_runs_no_git_per_worktree() {
     let wrapper = wrapper_dir.join("git");
     fs::write(
         &wrapper,
-        "#!/bin/sh\necho >> \"$SIMGIT_TEST_GIT_LOG\"\nexec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n",
+        "#!/bin/sh\necho >> \"$ROOM_TEST_GIT_LOG\"\nexec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
@@ -35,8 +35,8 @@ fn list_runs_no_git_per_worktree() {
         let output = fixture
             .command()
             .env("PATH", &path)
-            .env("SIMGIT_TEST_REAL_GIT", &real_git)
-            .env("SIMGIT_TEST_GIT_LOG", &log)
+            .env("ROOM_TEST_REAL_GIT", &real_git)
+            .env("ROOM_TEST_GIT_LOG", &log)
             .args(args)
             .output()
             .unwrap();
@@ -82,7 +82,7 @@ fn concurrent_first_allocations_build_one_baseline() {
             fixture
                 .command()
                 .envs(env.iter().cloned())
-                .env_remove("SIMGIT_POPULATE")
+                .env_remove("ROOM_POPULATE")
                 .args(["--json", "add", &format!("agent/b{index}")])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
@@ -330,7 +330,7 @@ fn baseline_sizes_come_from_the_record() {
     let fixture = Fixture::new();
     let added = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["--json", "add", "agent/sized"])
         .output()
         .unwrap();
@@ -370,7 +370,7 @@ fn prune_checks_baseline_reachability_in_one_call() {
     let cow = |args: &[&str]| {
         let output = fixture
             .command()
-            .env_remove("SIMGIT_POPULATE")
+            .env_remove("ROOM_POPULATE")
             .args(args)
             .output()
             .unwrap();

@@ -9,7 +9,7 @@ use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry
 use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
 use crate::worktree::repo::{
     canonical_path, check_format, default_worktree_path, discover_repo, git_failure,
-    git_output_common, safe_path_component,
+    git_output_common, legacy_worktree_path, safe_path_component,
 };
 use crate::worktree::reuse::{resolve_registered, Resolved};
 use crate::worktree::{BranchOrigin, Kept, Outcome, Repo, RepoContext, ReuseOptions, Step};
@@ -148,14 +148,28 @@ fn project_repo(payload: &serde_json::Value) -> Result<RepoContext> {
     discover_repo(&project_dir(payload)?)
 }
 
-/// The branch simgit keeps for a Claude Code worktree name.
+/// The hook's branches: `room-agent/<name>`, and `simgit/<name>` for those
+/// simgit made before the rename, which the hook still owns.
+const BRANCH_PREFIX: &str = "room-agent/";
+const LEGACY_BRANCH_PREFIX: &str = "simgit/";
+
+/// The branch the hook keeps for a Claude Code worktree name:
+/// `simgit/<name>` when simgit made that one before the rename, else
+/// `room-agent/<name>`.
 fn branch_for_name(repo: &RepoContext, name: &str) -> Result<String> {
-    let branch = format!("simgit/{name}");
+    let branch = format!("{BRANCH_PREFIX}{name}");
     let output = git_output_common(repo, ["check-ref-format", "--branch", &branch])?;
     if !output.status.success() {
         bail!("`{name}` is not a valid worktree name: {branch} is not a valid branch name");
     }
-    Ok(branch)
+    let legacy = format!("{LEGACY_BRANCH_PREFIX}{name}");
+    let reference = format!("refs/heads/{legacy}");
+    let exists = git_output_common(repo, ["show-ref", "--verify", "--quiet", &reference])?;
+    match exists.status.code() {
+        Some(0) => Ok(legacy),
+        Some(1) => Ok(branch),
+        _ => Err(git_failure("look up branch", &exists)),
+    }
 }
 
 /// Where new worktrees start: the remote's default branch, else `HEAD`.
@@ -190,12 +204,12 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     let main = repo.main_worktree.clone();
     // The worktree at the allocation path is this name's whatever branch it
     // is on now, so a `git switch` inside it never leads to a second one.
-    let home = allocation_path(&repo, &branch)?;
+    let homes = allocation_paths(&repo, &branch)?;
     let reference = format!("refs/heads/{branch}");
     let mut entries = list_worktrees(&repo)?;
     let registered = entries
         .iter()
-        .position(|entry| !entry.is_main && canonical_path(&entry.path) == home)
+        .position(|entry| !entry.is_main && homes.contains(&canonical_path(&entry.path)))
         .or_else(|| {
             entries
                 .iter()
@@ -274,35 +288,54 @@ fn allocation_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
     Ok(canonical_path(&path))
 }
 
-/// The `simgit/<name>` branch whose allocation path is `path`, whatever branch
-/// the worktree there is on now. The directory name spells `<name>` unless it
-/// held a character such as `/`; then the `simgit/*` branches are searched.
+/// `allocation_path`, then where simgit allocated `branch` before the rename.
+fn allocation_paths(repo: &RepoContext, branch: &str) -> Result<[PathBuf; 2]> {
+    let legacy = legacy_worktree_path(repo, branch)?;
+    Ok([
+        allocation_path(repo, branch)?,
+        canonical_path(&repo.main_worktree.join(legacy)),
+    ])
+}
+
+/// The `room-agent/<name>` or `simgit/<name>` branch whose allocation path is
+/// `path`, whatever branch the worktree there is on now. The directory name
+/// spells `<name>` unless it held a character such as `/`; then the hook's
+/// branches are searched.
 fn allocated_for(repo: &RepoContext, path: &Path) -> Result<Option<String>> {
     let Some(file_name) = path.file_name() else {
         return Ok(None);
     };
-    // `safe_path_component` names each one `simgit-<name>-<digest>`.
-    let Some(spelled) = file_name
-        .to_str()
-        .and_then(|name| name.strip_prefix("simgit-"))
-        .and_then(|rest| rest.rsplit_once('-'))
-        .map(|(name, _)| format!("simgit/{name}"))
-    else {
+    // `safe_path_component` names each one `room-agent-<name>-<digest>`, or
+    // `simgit-<name>-<digest>` before the rename.
+    let Some(spelled) = file_name.to_str().and_then(|file_name| {
+        [BRANCH_PREFIX, LEGACY_BRANCH_PREFIX]
+            .into_iter()
+            .find_map(|prefix| {
+                let rest = file_name.strip_prefix(&prefix.replace('/', "-"))?;
+                let (name, _) = rest.rsplit_once('-')?;
+                Some(format!("{prefix}{name}"))
+            })
+    }) else {
         return Ok(None);
     };
-    let home = allocation_path(repo, &spelled)?;
-    if home == path {
+    let homes = allocation_paths(repo, &spelled)?;
+    if homes.iter().any(|home| home == path) {
         return Ok(Some(spelled));
     }
-    if home.parent() != path.parent() {
+    if !homes.iter().any(|home| home.parent() == path.parent()) {
         return Ok(None);
     }
     let output = git_output_common(
         repo,
-        ["for-each-ref", "--format=%(refname)", "refs/heads/simgit/"],
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/room-agent/",
+            "refs/heads/simgit/",
+        ],
     )?;
     if !output.status.success() {
-        return Err(git_failure("list simgit branches", &output));
+        return Err(git_failure("list the hook's branches", &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
@@ -311,9 +344,10 @@ fn allocated_for(repo: &RepoContext, path: &Path) -> Result<Option<String>> {
         .map(str::to_owned))
 }
 
-/// Remove the payload's `worktree_path` if it is the hook's: on a `simgit/*`
-/// branch, or at the allocation path of one whatever branch it is on now.
-/// Then drop that `simgit/*` branch unless it holds unreached commits; no
+/// Remove the payload's `worktree_path` if it is the hook's: on a
+/// `room-agent/*` or `simgit/*` branch, or at the allocation path of one
+/// whatever branch it is on now. Then drop that branch unless it holds
+/// unreached commits; no
 /// other branch is ever dropped. A path that no longer exists is already
 /// removed; a registration it left is dropped only when that loses nothing.
 fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Result<()> {
@@ -347,7 +381,9 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
     let current = branch_ref
         .as_deref()
         .and_then(|branch| branch.strip_prefix("refs/heads/"))
-        .filter(|branch| branch.starts_with("simgit/"))
+        .filter(|branch| {
+            branch.starts_with(BRANCH_PREFIX) || branch.starts_with(LEGACY_BRANCH_PREFIX)
+        })
         .map(str::to_owned);
     let branch = match current {
         Some(branch) => Some(branch),
@@ -358,7 +394,7 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
             return Ok(());
         }
         bail!(
-            "{} is not on a simgit/ branch or at a hook allocation path; simgit leaves it alone",
+            "{} is not on a room-agent/ or simgit/ branch or at a hook allocation path; room leaves it alone",
             given.display()
         );
     };
@@ -382,7 +418,7 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
 }
 
 /// Mirror Claude Code's own cleanup for a finished subagent: remove its
-/// `simgit/agent-<agent_id>` worktree and branch when it is clean, unlocked and
+/// `room-agent/agent-<agent_id>` (or `simgit/`) worktree and branch when it is clean, unlocked and
 /// holds no unreached commit; keep everything otherwise, never discarding.
 /// Exit 2 would stop the subagent from finishing, so every problem is one
 /// stderr line and the result is always `Ok`.
@@ -544,6 +580,39 @@ mod tests {
         assert!(holds_unreached_commits(&repo, "simgit/u").expect("check"));
         git(&main, &["branch", "copy", "simgit/u"]);
         assert!(!holds_unreached_commits(&repo, "simgit/u").expect("check"));
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    /// A worktree at the path simgit gave a `simgit/<name>` branch before the
+    /// rename is still the hook's after its agent switched branches.
+    #[test]
+    fn simgit_s_old_allocation_path_stays_the_hooks() {
+        let root = std::env::temp_dir().join(format!("simgit-hook-unit-{}", uuid::Uuid::new_v4()));
+        let main = root.join("main");
+        std::fs::create_dir_all(&main).expect("mkdir");
+        git(&main, &["init", "-q"]);
+        git(&main, &["config", "user.email", "t@example.com"]);
+        git(&main, &["config", "user.name", "T"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let repo = discover_repo(&main).expect("repo");
+        let old = legacy_worktree_path(&repo, "simgit/u2").expect("old path");
+        assert!(
+            old.starts_with(canonical_path(&root).join(".simgit")),
+            "{}",
+            old.display()
+        );
+        let old_arg = old.to_str().expect("utf8");
+        git(&main, &["worktree", "add", "-q", "-b", "switched", old_arg]);
+        assert_eq!(
+            allocated_for(&repo, &canonical_path(&old)).expect("lookup"),
+            Some("simgit/u2".to_owned())
+        );
+        let new = allocation_path(&repo, "room-agent/u3").expect("new path");
+        assert!(
+            new.starts_with(canonical_path(&root).join(".room")),
+            "{}",
+            new.display()
+        );
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

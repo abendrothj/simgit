@@ -255,7 +255,7 @@ fn doctor_reports_null_cow_support_where_no_probe_can_be_written() {
     let doctor = |worktree_root: &Path| {
         let output = fixture
             .command()
-            .env("SIMGIT_WORKTREE_ROOT", worktree_root)
+            .env("ROOM_WORKTREE_ROOT", worktree_root)
             .args(["doctor", "--json"])
             .output()
             .unwrap();
@@ -276,7 +276,7 @@ fn doctor_reports_null_cow_support_where_no_probe_can_be_written() {
     let outside: serde_json::Value = serde_json::from_slice(&outside.stdout).unwrap();
     let human = fixture
         .command()
-        .env("SIMGIT_WORKTREE_ROOT", &locked)
+        .env("ROOM_WORKTREE_ROOT", &locked)
         .arg("doctor")
         .output()
         .unwrap();
@@ -299,7 +299,7 @@ fn doctor_probes_the_nearest_existing_ancestor_of_a_missing_root() {
     let missing = fixture.root.join("not-yet").join("deeper");
     let output = fixture
         .command()
-        .env("SIMGIT_WORKTREE_ROOT", &missing)
+        .env("ROOM_WORKTREE_ROOT", &missing)
         .args(["doctor", "--json"])
         .output()
         .unwrap();
@@ -309,7 +309,7 @@ fn doctor_probes_the_nearest_existing_ancestor_of_a_missing_root() {
     assert!(!fixture.root.join("not-yet").exists());
 }
 
-/// `SIMGIT_POPULATE` naming a backend this machine lacks is a finding for
+/// `ROOM_POPULATE` naming a backend this machine lacks is a finding for
 /// `doctor` to report, not a failure of `doctor`: `populate_mode` is `null` and
 /// `populate_error` carries the reason. With no override both say the usual.
 #[test]
@@ -318,8 +318,8 @@ fn doctor_reports_an_unavailable_forced_populate_mode() {
     let report = |forced: Option<&str>| {
         let mut command = fixture.command();
         match forced {
-            Some(mode) => command.env("SIMGIT_POPULATE", mode),
-            None => command.env_remove("SIMGIT_POPULATE"),
+            Some(mode) => command.env("ROOM_POPULATE", mode),
+            None => command.env_remove("ROOM_POPULATE"),
         };
         let output = command.args(["doctor", "--json"]).output().unwrap();
         success(&output);
@@ -336,7 +336,7 @@ fn doctor_reports_an_unavailable_forced_populate_mode() {
     assert!(
         bogus["populate_error"]
             .as_str()
-            .is_some_and(|reason| reason.contains("SIMGIT_POPULATE=no-such-backend")),
+            .is_some_and(|reason| reason.contains("ROOM_POPULATE=no-such-backend")),
         "{bogus}"
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
@@ -348,14 +348,14 @@ fn doctor_reports_an_unavailable_forced_populate_mode() {
         None => assert!(
             overlay["populate_error"]
                 .as_str()
-                .is_some_and(|reason| reason.contains("SIMGIT_POPULATE=overlay")),
+                .is_some_and(|reason| reason.contains("ROOM_POPULATE=overlay")),
             "{overlay}"
         ),
     }
 
     let human = fixture
         .command()
-        .env("SIMGIT_POPULATE", "no-such-backend")
+        .env("ROOM_POPULATE", "no-such-backend")
         .arg("doctor")
         .output()
         .unwrap();
@@ -387,8 +387,8 @@ fn simgit_alias_identifies_as_room_and_matches_room() {
     success(&canonical);
     let alias = isolated(env!("CARGO_BIN_EXE_simgit"))
         .current_dir(&fixture.repo)
-        .env("SIMGIT_POPULATE", "checkout")
-        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env("ROOM_POPULATE", "checkout")
+        .env_remove("ROOM_WORKTREE_ROOT")
         .args(["list", "--json"])
         .output()
         .unwrap();

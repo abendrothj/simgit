@@ -561,7 +561,7 @@ fn prunes_keep_an_unreached_registration_whose_lock_is_released_meanwhile() {
         &format!(
             "case \"$*\" in\n\
                *'rev-parse --show-toplevel'*|*--git-common-dir*)\n\
-                 \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n\
+                 \"$ROOM_TEST_REAL_GIT\" \"$@\"\n\
                  status=$?\n\
                  echo \"$PPID discovered\" >> '{log}'\n\
                  exit $status ;;\n\

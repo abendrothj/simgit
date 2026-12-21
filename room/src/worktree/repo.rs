@@ -349,37 +349,58 @@ pub(super) fn resolve_commit(repo: &RepoContext, base: &str) -> Result<String> {
 /// files there — so a worktree nested in the git dir is unusable by exactly
 /// the tools simgit exists to serve. It must also stay on the repository's
 /// filesystem, since reflink/clonefile cannot cross volumes; a sibling of the
-/// main working tree satisfies both. `SIMGIT_WORKTREE_ROOT` overrides it.
+/// main working tree satisfies both. `ROOM_WORKTREE_ROOT` overrides it.
 pub(crate) fn default_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
-    let root = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
-        // A relative root names a directory from where simgit runs.
-        Some(root) if !root.is_empty() => std::path::absolute(&root).with_context(|| {
-            format!(
-                "resolve SIMGIT_WORKTREE_ROOT {}",
-                Path::new(&root).display()
-            )
-        })?,
+    worktree_path_under(repo, branch, WORKTREE_DIR)
+}
+
+/// Where simgit put `branch`'s worktree before the rename, under
+/// `LEGACY_WORKTREE_DIR`; the same as `default_worktree_path` when a root is
+/// set. Worktrees made there stay there.
+pub(crate) fn legacy_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
+    worktree_path_under(repo, branch, LEGACY_WORKTREE_DIR)
+}
+
+/// The directory beside the repository that default worktrees go in, and the
+/// one simgit used before the rename.
+pub(crate) const WORKTREE_DIR: &str = ".room";
+pub(crate) const LEGACY_WORKTREE_DIR: &str = ".simgit";
+
+fn worktree_path_under(repo: &RepoContext, branch: &str, dir: &str) -> Result<PathBuf> {
+    let root = match setting("WORKTREE_ROOT") {
+        // A relative root names a directory from where room runs.
+        Some((variable, root)) if !root.is_empty() => std::path::absolute(&root)
+            .with_context(|| format!("resolve {variable} {}", Path::new(&root).display()))?,
         _ => match &repo.superproject {
             // `.modules` is never a branch's directory: Git refuses ref
             // components that start with `.`.
-            Some(superproject) => worktree_root_beside(&superproject.main_worktree)?
+            Some(superproject) => worktree_root_beside(&superproject.main_worktree, dir)?
                 .join(".modules")
                 .join(&superproject.module_dir),
-            None => worktree_root_beside(&repo.main_worktree)?,
+            None => worktree_root_beside(&repo.main_worktree, dir)?,
         },
     };
     Ok(root.join(safe_path_component(branch)))
 }
 
-/// `<home-parent>/.simgit/<home>`.
-fn worktree_root_beside(home: &Path) -> Result<PathBuf> {
+/// The value of `ROOM_<name>`, else of `SIMGIT_<name>`, its name before the
+/// rename, with the variable it came from.
+pub(crate) fn setting(name: &str) -> Option<(String, std::ffi::OsString)> {
+    ["ROOM_", "SIMGIT_"].into_iter().find_map(|prefix| {
+        let variable = format!("{prefix}{name}");
+        std::env::var_os(&variable).map(|value| (variable, value))
+    })
+}
+
+/// `<home-parent>/<dir>/<home>`.
+fn worktree_root_beside(home: &Path, dir: &str) -> Result<PathBuf> {
     let name = home
         .file_name()
         .context("repository has no directory name")?;
     let parent = home.parent().ok_or_else(|| Problem::NoWorktreeRoot {
         home: home.to_path_buf(),
     })?;
-    Ok(parent.join(".simgit").join(name))
+    Ok(parent.join(dir).join(name))
 }
 
 pub(crate) fn safe_path_component(branch: &str) -> String {

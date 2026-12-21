@@ -106,7 +106,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           # Marks the binary as a release build, the only kind `simgit update`
           # replaces with a newer release.
-          SIMGIT_RELEASE_BUILD: "1"
+          ROOM_RELEASE_BUILD: "1"
         run: cargo build --release --locked --target ${{ matrix.target }} -p room
       - name: Package
         run: |

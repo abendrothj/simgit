@@ -15,7 +15,7 @@ pub(crate) const RELEASE_PUBLIC_KEY: &str = include_str!("../../../minisign.pub"
 
 /// Read only by debug builds, so tests can sign their own releases; a
 /// shipped binary trusts nothing but `RELEASE_PUBLIC_KEY`.
-const TEST_PUBLIC_KEY_VARIABLE: &str = "SIMGIT_UPDATE_PUBLIC_KEY";
+const TEST_PUBLIC_KEY_VARIABLE: &str = "ROOM_UPDATE_PUBLIC_KEY";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Version {
@@ -117,7 +117,7 @@ pub(crate) fn public_key() -> String {
 /// Whether this binary is one `release.yml` built, the only kind `update`
 /// may replace with a release.
 pub(crate) fn release_build() -> bool {
-    option_env!("SIMGIT_RELEASE_BUILD").is_some() || test_public_key().is_some()
+    option_env!("ROOM_RELEASE_BUILD").is_some() || test_public_key().is_some()
 }
 
 fn test_public_key() -> Option<String> {

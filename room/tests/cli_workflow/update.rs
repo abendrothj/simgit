@@ -50,23 +50,23 @@ impl FakeRelease {
         let curl = fixture.tools.join("curl");
         fs::write(
             &curl,
-            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$SIMGIT_TEST_ROOT/curl.log\"\n\
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$ROOM_TEST_ROOT/curl.log\"\n\
              out=\nformat=\nurl=\nwhile [ $# -gt 0 ]; do\n\
              \tcase \"$1\" in\n\t-o) out=$2; shift 2 ;;\n\t-w) format=$2; shift 2 ;;\n\
              \t--proto|--max-time|--connect-timeout|--speed-limit|--speed-time) shift 2 ;;\n\t-*) shift ;;\n\t*) url=$1; shift ;;\n\tesac\n\
              done\n\
-             sleep \"${SIMGIT_TEST_CURL_DELAY:-0}\"\n\
+             sleep \"${ROOM_TEST_CURL_DELAY:-0}\"\n\
              case \"$url\" in\n\
              */releases/latest)\n\
              \t[ \"$format\" = '%{redirect_url}' ] || exit 2\n\
-             \tprintf 'https://github.com/abendrothj/simgit/releases/tag/v%s' \"$SIMGIT_TEST_LATEST\" ;;\n\
+             \tprintf 'https://github.com/abendrothj/simgit/releases/tag/v%s' \"$ROOM_TEST_LATEST\" ;;\n\
              */Formula/simgit.rb)\n\
-             \tprintf '  version \"%s\"\\n' \"${SIMGIT_TEST_FORMULA:-0.0.1}\" ;;\n\
+             \tprintf '  version \"%s\"\\n' \"${ROOM_TEST_FORMULA:-0.0.1}\" ;;\n\
              */si/mg/simgit-cli)\n\
-             \tprintf '{\"name\":\"simgit-cli\",\"vers\":\"%s\",\"yanked\":false}\\n' \"${SIMGIT_TEST_CRATE:-0.0.1}\" ;;\n\
+             \tprintf '{\"name\":\"simgit-cli\",\"vers\":\"%s\",\"yanked\":false}\\n' \"${ROOM_TEST_CRATE:-0.0.1}\" ;;\n\
              */releases/download/*)\n\
              \trest=${url#*/releases/download/}\n\
-             \tsource=\"$SIMGIT_TEST_ROOT/release/$rest\"\n\
+             \tsource=\"$ROOM_TEST_ROOT/release/$rest\"\n\
              \t[ -f \"$source\" ] || exit 22\n\
              \tcp \"$source\" \"$out\" ;;\n\
              *) exit 22 ;;\n\
@@ -88,9 +88,9 @@ impl FakeRelease {
             .env("PATH", path)
             .env("HOME", &self.root)
             .env("XDG_CACHE_HOME", self.root.join("cache"))
-            .env("SIMGIT_TEST_ROOT", &self.root)
-            .env("SIMGIT_TEST_LATEST", LATEST)
-            .env("SIMGIT_UPDATE_PUBLIC_KEY", self.public_key())
+            .env("ROOM_TEST_ROOT", &self.root)
+            .env("ROOM_TEST_LATEST", LATEST)
+            .env("ROOM_UPDATE_PUBLIC_KEY", self.public_key())
             .env_remove("CARGO_HOME");
         command
     }
@@ -301,7 +301,7 @@ fn update_is_a_no_op_when_already_current() {
     let fixture = FakeRelease::new();
     let output = fixture
         .command(&fixture.installed.join("simgit"))
-        .env("SIMGIT_TEST_LATEST", "0.0.1")
+        .env("ROOM_TEST_LATEST", "0.0.1")
         .args(["--json", "update"])
         .output()
         .unwrap();
@@ -416,7 +416,7 @@ impl FakeRelease {
         command
             .env("PATH", path)
             .env_remove("CI")
-            .env_remove("SIMGIT_NO_UPDATE_CHECK")
+            .env_remove("ROOM_NO_UPDATE_CHECK")
             .current_dir(&self.root)
             .args([
                 "-c",
@@ -492,7 +492,7 @@ fn stale_cache_is_refreshed_without_waiting() {
     // The check takes six seconds; the command must not wait for it.
     let output = fixture
         .on_terminal(&["doctor"], &fixture.tools_path())
-        .env("SIMGIT_TEST_CURL_DELAY", "6")
+        .env("ROOM_TEST_CURL_DELAY", "6")
         .output()
         .unwrap();
     let took = started.elapsed();
@@ -614,7 +614,7 @@ fn update_check_reads_homebrews_formula_for_a_homebrew_install() {
     let binary = installed_at(&fixture, &fixture.root.join("Cellar/simgit/0.5.0/bin"));
     let output = fixture
         .command(&binary)
-        .env("SIMGIT_TEST_FORMULA", "9.9.8")
+        .env("ROOM_TEST_FORMULA", "9.9.8")
         .args(["--json", "update", "--check"])
         .output()
         .unwrap();
@@ -640,7 +640,7 @@ fn update_check_reads_crates_io_for_a_cargo_install() {
     let output = fixture
         .command(&binary)
         .env("CARGO_HOME", fixture.root.join("cargo"))
-        .env("SIMGIT_TEST_CRATE", "9.9.7")
+        .env("ROOM_TEST_CRATE", "9.9.7")
         .args(["--json", "update", "--check"])
         .output()
         .unwrap();
@@ -676,7 +676,7 @@ fn notice_for_a_homebrew_install_waits_for_the_formula() {
         let output = fixture
             .command(&python)
             .env_remove("CI")
-            .env_remove("SIMGIT_NO_UPDATE_CHECK")
+            .env_remove("ROOM_NO_UPDATE_CHECK")
             .current_dir(&fixture.root)
             .args([
                 "-c",

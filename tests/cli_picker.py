@@ -23,7 +23,7 @@ def checked(cwd, *args):
     # Picker fixtures must not create mounts that TemporaryDirectory cannot remove.
     return subprocess.run(
         args, cwd=cwd, check=True, capture_output=True, text=True,
-        env={**os.environ, "SIMGIT_POPULATE": "checkout"},
+        env={**os.environ, "ROOM_POPULATE": "checkout"},
     )
 
 
@@ -31,7 +31,7 @@ def interact(repo, args, answers):
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(repo)
-        os.execve(ROOM, [ROOM, *args], {**os.environ, "SIMGIT_POPULATE": "checkout"})
+        os.execve(ROOM, [ROOM, *args], {**os.environ, "ROOM_POPULATE": "checkout"})
     output = bytearray()
     sent = 0
     reaped = False

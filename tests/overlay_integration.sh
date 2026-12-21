@@ -63,7 +63,7 @@ git add -A
 git commit -qm init
 
 # Force overlay so the assertion holds regardless of the runner's filesystem.
-export SIMGIT_POPULATE=overlay
+export ROOM_POPULATE=overlay
 
 echo "== add (overlay) =="
 out="$("$ROOM" --json add agent-1 --ephemeral)"

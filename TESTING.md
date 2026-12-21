@@ -70,7 +70,7 @@ cargo build --release
 ROOM="$PWD/target/release/room" bash tests/overlay_integration.sh
 ```
 
-`SIMGIT_POPULATE=reflink|overlay|checkout` forces a populate mode. The script
+`ROOM_POPULATE=reflink|overlay|checkout` forces a populate mode. The script
 also unmounts live overlays to verify `repair`, stale-state cleanup, upperdir
 preservation, reuse/remount through `run`, failed-unmount protection, branch
 cleanup, and normal remove/GC teardown.

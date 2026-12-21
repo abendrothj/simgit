@@ -933,14 +933,14 @@ mod tests {
 
     #[test]
     fn required_reflink_backend_is_available() -> Result<()> {
-        if std::env::var_os("SIMGIT_REQUIRE_REFLINK").is_none() {
+        if std::env::var_os("ROOM_REQUIRE_REFLINK").is_none() {
             return Ok(());
         }
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
         assert!(
             clone_supported(&repo.common_git_dir, &fixture.root)?,
-            "SIMGIT_REQUIRE_REFLINK=1 but the test filesystem rejected reflink cloning"
+            "ROOM_REQUIRE_REFLINK=1 but the test filesystem rejected reflink cloning"
         );
         Ok(())
     }

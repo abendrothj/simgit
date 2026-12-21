@@ -794,7 +794,7 @@ fn run_reattach_refused_for_its_populate_mode_keeps_the_registration() {
 
     let refused = fixture
         .command()
-        .env("SIMGIT_POPULATE", "overlay")
+        .env("ROOM_POPULATE", "overlay")
         .env("PATH", std::env::join_paths(path).unwrap())
         .args(["run", "chat/test", "--", "true"])
         .output()
@@ -925,13 +925,13 @@ fn gc_cannot_reap_a_fresh_ephemeral_worktree_before_run_starts_its_command() {
     let env = git_wrapper(
         &fixture,
         &format!(
-            "\"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n\
+            "\"$ROOM_TEST_REAL_GIT\" \"$@\"\n\
              status=$?\n\
-             if [ -n \"$SIMGIT_TEST_RACE\" ]; then\n\
+             if [ -n \"$ROOM_TEST_RACE\" ]; then\n\
                if [ \"$2\" = worktree ] && [ \"$3\" = add ]; then\n\
                  : > '{armed}'\n\
                elif [ -e '{armed}' ]; then\n\
-                 (cd '{repo}' && SIMGIT_TEST_RACE= '{sg}' gc --older-than 0s) >> '{log}' 2>&1\n\
+                 (cd '{repo}' && ROOM_TEST_RACE= '{sg}' gc --older-than 0s) >> '{log}' 2>&1\n\
                fi\n\
              fi\n\
              exit $status\n",
@@ -945,7 +945,7 @@ fn gc_cannot_reap_a_fresh_ephemeral_worktree_before_run_starts_its_command() {
     let output = fixture
         .command()
         .envs(env)
-        .env("SIMGIT_TEST_RACE", "1")
+        .env("ROOM_TEST_RACE", "1")
         .args(["run", "agent/fresh", "--ephemeral", "--path"])
         .arg(&path)
         .args(["--", "sh", "-c", "test -f README.md"])

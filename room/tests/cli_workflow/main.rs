@@ -21,7 +21,11 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", std::env::temp_dir().join("simgit-test-no-home"))
-        .env_remove("XDG_CONFIG_HOME");
+        .env_remove("XDG_CONFIG_HOME")
+        // Their names before the rename, which room still reads.
+        .env_remove("SIMGIT_POPULATE")
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env_remove("SIMGIT_NO_UPDATE_CHECK");
     command
 }
 
@@ -64,8 +68,8 @@ impl Fixture {
         command
             .current_dir(&self.repo)
             .env("HOME", &self.root)
-            .env("SIMGIT_POPULATE", "checkout")
-            .env_remove("SIMGIT_WORKTREE_ROOT");
+            .env("ROOM_POPULATE", "checkout")
+            .env_remove("ROOM_WORKTREE_ROOT");
         command
     }
 
@@ -119,7 +123,7 @@ fn running_as_root() -> bool {
 }
 
 /// Put a `git` wrapper running `script` ahead of the real Git on `PATH`. The
-/// script reaches the real Git as `$SIMGIT_TEST_REAL_GIT`; returns the
+/// script reaches the real Git as `$ROOM_TEST_REAL_GIT`; returns the
 /// environment a command needs to run under the wrapper.
 fn git_wrapper(fixture: &Fixture, script: &str) -> [(&'static str, std::ffi::OsString); 2] {
     use std::os::unix::fs::PermissionsExt;
@@ -133,7 +137,7 @@ fn git_wrapper(fixture: &Fixture, script: &str) -> [(&'static str, std::ffi::OsS
     let wrapper = wrapper_dir.join("git");
     fs::write(
         &wrapper,
-        format!("#!/bin/sh\n{script}exec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n"),
+        format!("#!/bin/sh\n{script}exec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n"),
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
@@ -142,7 +146,7 @@ fn git_wrapper(fixture: &Fixture, script: &str) -> [(&'static str, std::ffi::OsS
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    [("PATH", path), ("SIMGIT_TEST_REAL_GIT", real_git.into())]
+    [("PATH", path), ("ROOM_TEST_REAL_GIT", real_git.into())]
 }
 
 fn rev_parse(dir: &Path, revision: &str) -> String {

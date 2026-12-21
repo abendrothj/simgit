@@ -19,14 +19,14 @@ fn default_parent(fixture: &Fixture, dir: &Path, branch: &str) -> std::path::Pat
     path.parent().unwrap().to_path_buf()
 }
 
-/// Assert that `parent` is `<root>/.simgit/repo/.modules/<prefix>-<8 hex>`:
+/// Assert that `parent` is `<root>/.room/repo/.modules/<prefix>-<8 hex>`:
 /// beside the superproject's main checkout, apart from its branches.
 fn assert_module_root(fixture: &Fixture, parent: &Path, prefix: &str) {
     let modules = fixture
         .root
         .canonicalize()
         .unwrap()
-        .join(".simgit/repo/.modules");
+        .join(".room/repo/.modules");
     assert_eq!(parent.parent(), Some(modules.as_path()), "{parent:?}");
     let name = parent.file_name().unwrap().to_str().unwrap();
     let digest = name
@@ -170,22 +170,14 @@ fn default_path_with_separate_git_dir() {
     git(&checkout, &["commit", "-qm", "initial"]);
     assert_eq!(
         default_parent(&fixture, &checkout, "agent/edit"),
-        fixture
-            .root
-            .canonicalize()
-            .unwrap()
-            .join(".simgit/checkout")
+        fixture.root.canonicalize().unwrap().join(".room/checkout")
     );
     // The same from a subdirectory, where the checkout's `.git` is a level up.
     let sub = checkout.join("sub");
     fs::create_dir(&sub).unwrap();
     assert_eq!(
         default_parent(&fixture, &sub, "agent/deeper"),
-        fixture
-            .root
-            .canonicalize()
-            .unwrap()
-            .join(".simgit/checkout")
+        fixture.root.canonicalize().unwrap().join(".room/checkout")
     );
     let doctor: serde_json::Value = serde_json::from_slice(
         &fixture
@@ -312,7 +304,7 @@ fn assert_fallback_main(fixture: &Fixture, linked: &Path, main: &Path) {
         Path::new(report["default_worktree_root"].as_str().unwrap()),
         main.parent()
             .unwrap()
-            .join(".simgit")
+            .join(".room")
             .join(main.file_name().unwrap())
     );
     assert_eq!(
@@ -405,6 +397,6 @@ fn a_nested_repository_that_is_not_a_submodule_keeps_its_own_root() {
     git(&inner, &["commit", "-qm", "inner"]);
     assert_eq!(
         default_parent(&fixture, &inner, "agent/inner"),
-        fixture.repo.canonicalize().unwrap().join(".simgit/inner")
+        fixture.repo.canonicalize().unwrap().join(".room/inner")
     );
 }

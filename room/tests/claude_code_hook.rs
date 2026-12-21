@@ -13,7 +13,11 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("HOME", std::env::temp_dir().join("simgit-test-no-home"))
-        .env_remove("XDG_CONFIG_HOME");
+        .env_remove("XDG_CONFIG_HOME")
+        // Their names before the rename, which room still reads.
+        .env_remove("SIMGIT_POPULATE")
+        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env_remove("SIMGIT_NO_UPDATE_CHECK");
     command
 }
 
@@ -75,10 +79,10 @@ impl HookFixture {
             .current_dir(&self.root)
             .env("HOME", &self.root)
             // No test here may reach GitHub; the update check has its own.
-            .env("SIMGIT_NO_UPDATE_CHECK", "1")
+            .env("ROOM_NO_UPDATE_CHECK", "1")
             .envs(env.iter().copied())
             .env("CLAUDE_PROJECT_DIR", project)
-            .env("SIMGIT_POPULATE", "checkout")
+            .env("ROOM_POPULATE", "checkout")
             .args(before)
             .args(["hook", "claude-code", "--requires", "0.0.0"])
             .args(extra)
@@ -352,7 +356,7 @@ fn create_prints_exactly_one_path() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);
     assert!(path.is_dir(), "{}", path.display());
-    assert_eq!(branch_of(&path), "simgit/s1");
+    assert_eq!(branch_of(&path), "room-agent/s1");
     assert!(stderr(&output).contains("mode:"), "{}", stderr(&output));
 }
 
@@ -407,7 +411,7 @@ fn concurrent_creates_return_one_fully_populated_path() {
 fn create_attaches_an_existing_branch_without_moving_it() {
     let fixture = HookFixture::new();
     let old = git(&fixture.repo, &["rev-parse", "HEAD"]).trim().to_owned();
-    git(&fixture.repo, &["branch", "simgit/s2"]);
+    git(&fixture.repo, &["branch", "room-agent/s2"]);
     fs::write(fixture.repo.join("later.txt"), "later\n").expect("write");
     git(&fixture.repo, &["add", "."]);
     git(&fixture.repo, &["commit", "-q", "-m", "later"]);
@@ -415,7 +419,10 @@ fn create_attaches_an_existing_branch_without_moving_it() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), old);
-    assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/s2"]).trim(), old);
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", "room-agent/s2"]).trim(),
+        old
+    );
 }
 
 /// A worktree on the name's branch away from the hook's own path is still the
@@ -444,7 +451,7 @@ fn create_reuses_its_branch_registered_elsewhere() {
 #[test]
 fn create_never_returns_the_main_checkout() {
     let fixture = HookFixture::new();
-    git(&fixture.repo, &["checkout", "-q", "-b", "simgit/s3"]);
+    git(&fixture.repo, &["checkout", "-q", "-b", "room-agent/s3"]);
     let output = fixture.hook(&[], create_payload("s3", &fixture.repo));
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
@@ -473,7 +480,7 @@ impl LockedRun {
             .join(format!("{}.release", branch.replace('/', "-")));
         let runner = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.repo)
-            .env("SIMGIT_POPULATE", "checkout")
+            .env("ROOM_POPULATE", "checkout")
             .args(["run", branch, "--", "sh", "-c"])
             .arg(
                 "touch \"$1\"; n=0; \
@@ -541,7 +548,7 @@ impl Drop for LockedRun {
 #[test]
 fn create_refuses_a_run_locked_worktree() {
     let fixture = HookFixture::new();
-    let mut run = LockedRun::start(&fixture, "simgit/s4");
+    let mut run = LockedRun::start(&fixture, "room-agent/s4");
     let output = fixture.hook(&[], create_payload("s4", &fixture.repo));
     run.finish();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
@@ -588,12 +595,12 @@ fn run_hint(fixture: &HookFixture, hint: &str) -> Output {
         .arg(hint)
         .current_dir(&fixture.root)
         .env("PATH", path)
-        .env("SIMGIT_POPULATE", "checkout")
+        .env("ROOM_POPULATE", "checkout")
         .output()
         .expect("run the hint")
 }
 
-/// Leave `simgit/<name>` registered at its hook path as an allocation killed
+/// Leave `room-agent/<name>` registered at its hook path as an allocation killed
 /// right after `git worktree add` leaves it: locked by a dead pid, with no
 /// index and no files. Returns the path and the pid.
 fn kill_an_allocation(fixture: &HookFixture, name: &str) -> (PathBuf, u32) {
@@ -602,7 +609,7 @@ fn kill_an_allocation(fixture: &HookFixture, name: &str) -> (PathBuf, u32) {
     assert_eq!(removed.status.code(), Some(0), "{}", stderr(&removed));
     let dead = dead_pid();
     let reason = format!("simgit: allocating (pid {dead})");
-    let branch = format!("simgit/{name}");
+    let branch = format!("room-agent/{name}");
     let path_arg = path.to_str().expect("utf-8 path");
     git(
         &fixture.repo,
@@ -707,7 +714,7 @@ fn invalid_names_fail_cleanly() {
         assert!(output.stdout.is_empty(), "{name}");
     }
     assert_eq!(simgit_refs(&fixture.repo), "");
-    assert!(!fixture.root.join(".simgit").exists());
+    assert!(!fixture.root.join(".room").exists());
 }
 
 #[test]
@@ -787,8 +794,8 @@ fn create_uses_project_dir_not_payload_cwd() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);
     assert_eq!(simgit_refs(&other), "");
-    assert_eq!(branch_of(&path), "simgit/s5");
-    assert!(git(&fixture.repo, &["worktree", "list", "--porcelain"]).contains("simgit/s5"));
+    assert_eq!(branch_of(&path), "room-agent/s5");
+    assert!(git(&fixture.repo, &["worktree", "list", "--porcelain"]).contains("room-agent/s5"));
 }
 
 /// simgit routinely deletes the directory it was started from, so no `git` it
@@ -827,7 +834,7 @@ fn create_and_remove_work_from_a_deleted_cwd() {
     assert_eq!(created.status.code(), Some(0), "{}", stderr(&created));
     let path = stdout_path(&created);
     assert!(path.join("README.md").is_file(), "{}", path.display());
-    assert_eq!(branch_of(&path), "simgit/gone-cwd");
+    assert_eq!(branch_of(&path), "room-agent/gone-cwd");
 
     let removed = run_from_gone(remove_payload(&path));
     assert_eq!(removed.status.code(), Some(0), "{}", stderr(&removed));
@@ -850,7 +857,7 @@ fn created_worktree_is_persistent() {
         .as_array()
         .expect("array")
         .iter()
-        .find(|entry| entry["branch"] == "refs/heads/simgit/s6")
+        .find(|entry| entry["branch"] == "refs/heads/room-agent/s6")
         .expect("worktree listed");
     assert_eq!(entry["ephemeral"], json!(false));
     assert!(path.is_dir());
@@ -912,7 +919,7 @@ fn pr_name_creates_at_the_pull_request_head() {
         git(&path, &["rev-parse", "HEAD"]).trim(),
         origin_ref(&origin, "refs/pull/7/head")
     );
-    assert_eq!(branch_of(&path), "simgit/pr-7");
+    assert_eq!(branch_of(&path), "room-agent/pr-7");
 }
 
 #[test]
@@ -1013,7 +1020,7 @@ fn hook_on_a_terminal(
         .current_dir(&fixture.root)
         .envs(env.iter().copied())
         .env("CLAUDE_PROJECT_DIR", &fixture.repo)
-        .env("SIMGIT_POPULATE", "checkout")
+        .env("ROOM_POPULATE", "checkout")
         .args(["hook", "claude-code", "--requires", "0.0.0"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1334,7 +1341,7 @@ fn remove_payload(path: &Path) -> Value {
     json!({ "hook_event_name": "WorktreeRemove", "worktree_path": path, "cwd": path })
 }
 
-/// Create `simgit/<name>` through the hook and return its path.
+/// Create `room-agent/<name>` through the hook and return its path.
 fn create_worktree(fixture: &HookFixture, name: &str) -> PathBuf {
     let output = fixture.hook(&[], create_payload(name, &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -1388,7 +1395,7 @@ fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
     let fixture = HookFixture::new();
     let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
-        .env("SIMGIT_POPULATE", "checkout")
+        .env("ROOM_POPULATE", "checkout")
         .args(["--json", "add", "other/x"])
         .output()
         .expect("simgit add");
@@ -1398,7 +1405,7 @@ fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("not on a simgit/ branch"),
+        stderr(&output).contains("not on a room-agent/ or simgit/ branch"),
         "{}",
         stderr(&output)
     );
@@ -1406,14 +1413,14 @@ fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
     assert!(branch_exists(&fixture.repo, "other/x"));
 }
 
-/// A detached worktree is the hook's only at a `simgit/<name>` allocation
+/// A detached worktree is the hook's only at a `room-agent/<name>` allocation
 /// path; one anywhere else is left alone, its HEAD reached or not.
 #[test]
 fn remove_refuses_a_detached_worktree_not_at_a_hook_path() {
     let fixture = HookFixture::new();
     let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
-        .env("SIMGIT_POPULATE", "checkout")
+        .env("ROOM_POPULATE", "checkout")
         .args(["--json", "add", "--detach"])
         .output()
         .expect("simgit add");
@@ -1423,7 +1430,7 @@ fn remove_refuses_a_detached_worktree_not_at_a_hook_path() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("not on a simgit/ branch"),
+        stderr(&output).contains("not on a room-agent/ or simgit/ branch"),
         "{}",
         stderr(&output)
     );
@@ -1434,7 +1441,7 @@ fn remove_refuses_a_detached_worktree_not_at_a_hook_path() {
 #[test]
 fn remove_refuses_the_main_checkout() {
     let fixture = HookFixture::new();
-    git(&fixture.repo, &["checkout", "-q", "-b", "simgit/m"]);
+    git(&fixture.repo, &["checkout", "-q", "-b", "room-agent/m"]);
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&fixture.repo));
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
@@ -1456,7 +1463,7 @@ fn remove_removes_a_detached_worktree_whose_commit_is_reached() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
     assert!(!registered(&fixture.repo, &path));
-    assert!(!branch_exists(&fixture.repo, "simgit/d1"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/d1"));
 }
 
 /// A1/A2: commits on a detached HEAD that no ref reaches exist only in the
@@ -1546,7 +1553,7 @@ fn remove_removes_a_switched_worktree_and_keeps_its_branch() {
         assert!(!registered(&fixture.repo, &path), "{name}");
         assert_eq!(git(&fixture.repo, &["rev-parse", branch]), tip, "{name}");
         // Left at the base, which the main checkout reaches.
-        let simgit = format!("simgit/{name}");
+        let simgit = format!("room-agent/{name}");
         assert!(!branch_exists(&fixture.repo, &simgit), "{name}");
     }
 }
@@ -1585,13 +1592,13 @@ fn remove_without_discard_dirty_refuses_a_dirty_worktree() {
         assert!(stderr(&output).contains(&command), "{}", stderr(&output));
     }
     assert!(path.join("scratch.txt").is_file());
-    assert!(branch_exists(&fixture.repo, "simgit/r2"));
+    assert!(branch_exists(&fixture.repo, "room-agent/r2"));
 
     let kept = run_hint(&fixture, &fix("--commit"));
     assert!(kept.status.success(), "{}", stderr(&kept));
     assert!(!path.exists());
     assert_eq!(
-        git(&fixture.repo, &["show", "simgit/r2:scratch.txt"]),
+        git(&fixture.repo, &["show", "room-agent/r2:scratch.txt"]),
         "x\n"
     );
 }
@@ -1623,7 +1630,7 @@ fn remove_drops_a_branch_with_nothing_unreached() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
-    assert!(!branch_exists(&fixture.repo, "simgit/r3"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r3"));
 }
 
 #[test]
@@ -1635,7 +1642,10 @@ fn remove_keeps_a_branch_with_an_unpushed_commit() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
-    assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/r4"]).trim(), tip);
+    assert_eq!(
+        git(&fixture.repo, &["rev-parse", "room-agent/r4"]).trim(),
+        tip
+    );
 }
 
 #[test]
@@ -1646,13 +1656,13 @@ fn remove_drops_a_branch_whose_commits_origin_reaches() {
     commit_in(&path, "work.txt");
     git(
         &path,
-        &["push", "-q", "origin", "HEAD:refs/heads/simgit/r5"],
+        &["push", "-q", "origin", "HEAD:refs/heads/room-agent/r5"],
     );
     git(&fixture.repo, &["fetch", "-q", "origin"]);
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
-    assert!(!branch_exists(&fixture.repo, "simgit/r5"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r5"));
 }
 
 #[test]
@@ -1686,20 +1696,20 @@ fn remove_finds_the_repo_from_worktree_path() {
     let output = child.wait_with_output().expect("wait");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
-    assert!(!branch_exists(&fixture.repo, "simgit/r6"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r6"));
 }
 
 #[test]
 fn remove_refuses_a_run_locked_worktree() {
     let fixture = HookFixture::new();
-    let mut run = LockedRun::start(&fixture, "simgit/r7");
+    let mut run = LockedRun::start(&fixture, "room-agent/r7");
     let path = run.path.clone();
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     run.finish();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stderr(&output).contains("is locked"), "{}", stderr(&output));
     assert!(path.is_dir());
-    assert!(branch_exists(&fixture.repo, "simgit/r7"));
+    assert!(branch_exists(&fixture.repo, "room-agent/r7"));
 }
 
 #[test]
@@ -1741,7 +1751,7 @@ fn registered(repo: &Path, path: &Path) -> bool {
 }
 
 /// Put a `git` wrapper running `script` ahead of the real Git on `PATH`. The
-/// script reaches the real Git as `$SIMGIT_TEST_REAL_GIT`; returns the
+/// script reaches the real Git as `$ROOM_TEST_REAL_GIT`; returns the
 /// environment a hook needs to run under the wrapper.
 fn git_wrapper(fixture: &HookFixture, script: &str) -> [(&'static str, std::ffi::OsString); 2] {
     use std::os::unix::fs::PermissionsExt;
@@ -1755,7 +1765,7 @@ fn git_wrapper(fixture: &HookFixture, script: &str) -> [(&'static str, std::ffi:
     let wrapper = wrapper_dir.join("git");
     fs::write(
         &wrapper,
-        format!("#!/bin/sh\n{script}exec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n"),
+        format!("#!/bin/sh\n{script}exec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n"),
     )
     .expect("write wrapper");
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).expect("chmod");
@@ -1763,7 +1773,7 @@ fn git_wrapper(fixture: &HookFixture, script: &str) -> [(&'static str, std::ffi:
         &std::env::var_os("PATH").expect("PATH"),
     )))
     .expect("join PATH");
-    [("PATH", path), ("SIMGIT_TEST_REAL_GIT", real_git.into())]
+    [("PATH", path), ("ROOM_TEST_REAL_GIT", real_git.into())]
 }
 
 fn hook_with_env(
@@ -1787,15 +1797,15 @@ fn create_after_the_worktree_was_deleted_by_hand_reattaches_the_branch() {
     let fixture = HookFixture::new();
     let path = create_worktree(&fixture, "gone");
     commit_in(&path, "work.txt");
-    let tip = git(&fixture.repo, &["rev-parse", "simgit/gone"]);
+    let tip = git(&fixture.repo, &["rev-parse", "room-agent/gone"]);
     fs::remove_dir_all(&path).expect("delete by hand");
 
     let output = fixture.hook(&[], create_payload("gone", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let again = stdout_path(&output);
-    assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/gone"]), tip);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "room-agent/gone"]), tip);
     assert_eq!(git(&again, &["rev-parse", "HEAD"]), tip);
-    assert_eq!(branch_of(&again), "simgit/gone");
+    assert_eq!(branch_of(&again), "room-agent/gone");
     assert!(again.join("work.txt").is_file());
     assert_eq!(git(&again, &["status", "--porcelain"]), "");
 }
@@ -1808,7 +1818,7 @@ fn remove_of_a_worktree_deleted_by_hand_prunes_it_and_drops_its_branch() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!registered(&fixture.repo, &path));
-    assert!(!branch_exists(&fixture.repo, "simgit/r10"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r10"));
 }
 
 /// Removing a hook worktree deleted by hand drops that one registration, not
@@ -1831,7 +1841,7 @@ fn remove_of_a_deleted_worktree_drops_only_its_own_registration() {
     let output = fixture.hook(&["--discard-dirty"], remove_payload(&path));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!registered(&fixture.repo, &path));
-    assert!(!branch_exists(&fixture.repo, "simgit/r13"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r13"));
     assert!(registered(&fixture.repo, &other));
 }
 
@@ -1851,7 +1861,7 @@ fn remove_of_a_locked_worktree_deleted_by_hand_keeps_it() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stderr(&output).contains("is locked"), "{}", stderr(&output));
     assert!(registered(&fixture.repo, &path));
-    assert!(branch_exists(&fixture.repo, "simgit/r14"));
+    assert!(branch_exists(&fixture.repo, "room-agent/r14"));
 }
 
 /// A deleted worktree's submodule repositories live in its registration, and
@@ -1889,7 +1899,7 @@ fn remove_of_a_deleted_worktree_keeps_its_submodule_commits() {
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
         assert!(stderr(&output).contains("modules/"), "{}", stderr(&output));
         assert!(registered(&fixture.repo, &path), "{extra:?}");
-        assert!(branch_exists(&fixture.repo, "simgit/subs"), "{extra:?}");
+        assert!(branch_exists(&fixture.repo, "room-agent/subs"), "{extra:?}");
     }
     // The fixture's only registration.
     let admin = fs::read_dir(fixture.repo.join(".git/worktrees"))
@@ -1938,7 +1948,7 @@ fn parallel_duplicate_removes_both_succeed() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(output));
     }
     assert!(!path.exists());
-    assert!(!branch_exists(&fixture.repo, "simgit/r11"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/r11"));
 }
 
 /// The unreached check and the delete are separate Git commands. The wrapper
@@ -1964,8 +1974,8 @@ fn remove_never_drops_a_branch_whose_tip_moved_after_the_check() {
         &fixture,
         &format!(
             "case \"$*\" in *--contains*)\n\
-               \"$SIMGIT_TEST_REAL_GIT\" \"$@\"; status=$?\n\
-               \"$SIMGIT_TEST_REAL_GIT\" \"$1\" update-ref refs/heads/simgit/r12 {moved}\n\
+               \"$ROOM_TEST_REAL_GIT\" \"$@\"; status=$?\n\
+               \"$ROOM_TEST_REAL_GIT\" \"$1\" update-ref refs/heads/room-agent/r12 {moved}\n\
                exit $status ;;\n\
              esac\n",
             moved = moved.trim(),
@@ -1974,7 +1984,7 @@ fn remove_never_drops_a_branch_whose_tip_moved_after_the_check() {
     let output = hook_with_env(&fixture, &["--discard-dirty"], &remove_payload(&path), &env);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!path.exists());
-    assert_eq!(git(&fixture.repo, &["rev-parse", "simgit/r12"]), moved);
+    assert_eq!(git(&fixture.repo, &["rev-parse", "room-agent/r12"]), moved);
 }
 
 /// Every other test forces checkout mode; this one runs the default populate
@@ -1986,7 +1996,7 @@ fn create_and_remove_in_the_default_populate_mode() {
         let mut child = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.root)
             .env("CLAUDE_PROJECT_DIR", &fixture.repo)
-            .env_remove("SIMGIT_POPULATE")
+            .env_remove("ROOM_POPULATE")
             .args(["hook", "claude-code", "--requires", "0.0.0"])
             .args(extra)
             .stdin(Stdio::piped())
@@ -2012,7 +2022,7 @@ fn create_and_remove_in_the_default_populate_mode() {
         stderr(&created)
     );
     let path = stdout_path(&created);
-    assert_eq!(branch_of(&path), "simgit/cow");
+    assert_eq!(branch_of(&path), "room-agent/cow");
     assert_eq!(
         fs::read_to_string(path.join("README.md")).unwrap(),
         "base\n"
@@ -2023,7 +2033,7 @@ fn create_and_remove_in_the_default_populate_mode() {
     assert_eq!(removed.status.code(), Some(0), "{}", stderr(&removed));
     assert!(!path.exists());
     assert!(!registered(&fixture.repo, &path));
-    assert!(!branch_exists(&fixture.repo, "simgit/cow"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/cow"));
 }
 
 fn stop_payload(agent_id: &str, cwd: &Path) -> Value {
@@ -2048,7 +2058,7 @@ fn stop_removes_a_clean_subagent_worktree_and_its_branch() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
     assert!(!path.exists());
-    assert!(!branch_exists(&fixture.repo, "simgit/agent-a1"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/agent-a1"));
 }
 
 /// An overlay whose mount is gone keeps its work out of view in the upper
@@ -2094,7 +2104,7 @@ fn stop_keeps_a_dirty_subagent_worktree() {
         "edited\n"
     );
     assert!(path.join("untracked.txt").is_file());
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a2"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a2"));
     assert_eq!(all_commits(&fixture.repo), commits);
 }
 
@@ -2107,14 +2117,14 @@ fn stop_keeps_a_worktree_with_an_unpushed_commit() {
     let output = fixture.hook(&[], stop_payload("a3", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(path.join("work.txt").is_file());
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a3"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a3"));
     assert_eq!(all_commits(&fixture.repo), commits);
 }
 
 #[test]
 fn stop_keeps_a_run_locked_worktree() {
     let fixture = HookFixture::new();
-    let mut run = LockedRun::start(&fixture, "simgit/agent-a4");
+    let mut run = LockedRun::start(&fixture, "room-agent/agent-a4");
     let path = run.path.clone();
     let commits = all_commits(&fixture.repo);
     let output = fixture.hook(&[], stop_payload("a4", &fixture.repo));
@@ -2126,7 +2136,7 @@ fn stop_keeps_a_run_locked_worktree() {
         stderr(&output)
     );
     assert!(path.is_dir());
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a4"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a4"));
     assert_eq!(all_commits(&fixture.repo), commits);
 }
 
@@ -2140,7 +2150,7 @@ fn stop_does_nothing_when_the_branch_was_switched_away() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(path.is_dir());
     assert_eq!(branch_of(&path), "other");
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a5"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a5"));
     assert_eq!(all_commits(&fixture.repo), commits);
 }
 
@@ -2181,12 +2191,12 @@ fn stop_prunes_a_worktree_deleted_by_hand_and_keeps_unpushed_work() {
     let output = fixture.hook(&[], stop_payload("a8", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!registered(&fixture.repo, &clean));
-    assert!(!branch_exists(&fixture.repo, "simgit/agent-a8"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/agent-a8"));
 
     let output = fixture.hook(&[], stop_payload("a9", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(!registered(&fixture.repo, &worked));
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a9"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a9"));
 }
 
 /// A stop drops only its own subagent's deleted registration: another
@@ -2218,7 +2228,7 @@ fn stop_drops_only_its_own_deleted_registration_and_keeps_staged_work() {
     assert_eq!(note.lines().count(), 1, "{note}");
     assert!(note.contains("still holds staged changes"), "{note}");
     assert!(registered(&fixture.repo, &staged));
-    assert!(branch_exists(&fixture.repo, "simgit/agent-b3"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-b3"));
 }
 
 #[test]
@@ -2239,7 +2249,7 @@ fn parallel_stops_are_safe() {
     }
     assert!(!path.exists());
     assert!(
-        !branch_exists(&fixture.repo, "simgit/agent-a6"),
+        !branch_exists(&fixture.repo, "room-agent/agent-a6"),
         "{} / {}",
         stderr(&outputs[0]),
         stderr(&outputs[1])
@@ -2435,8 +2445,10 @@ fn hook_keeps_its_git_calls() {
 }
 
 /// The counts `hook_keeps_its_git_calls` holds the hook to, in checkout mode.
-const HOOK_CREATE_GIT_CALLS: usize = 16;
-const HOOK_REUSE_GIT_CALLS: usize = 4;
+/// Create and reuse each include one lookup for a `simgit/<name>` branch made
+/// before the rename.
+const HOOK_CREATE_GIT_CALLS: usize = 17;
+const HOOK_REUSE_GIT_CALLS: usize = 5;
 const HOOK_REMOVE_GIT_CALLS: usize = 11;
 
 /// The test binary is a source build, so it learns of releases from
@@ -2466,7 +2478,7 @@ impl HookFixture {
             .env("HOME", &self.root)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env_remove("CI")
-            .env_remove("SIMGIT_NO_UPDATE_CHECK")
+            .env_remove("ROOM_NO_UPDATE_CHECK")
             .env_remove("XDG_CACHE_HOME")
             .envs(env.iter().copied())
             .args(["hook", "claude-code", "--requires", "0.0.0"])
@@ -2525,7 +2537,7 @@ fn session_start_says_nothing_when_current_in_ci_or_switched_off() {
         String::from_utf8_lossy(&current.stdout)
     );
     fixture.cache_release(NEWER_RELEASE);
-    for env in [("CI", "true"), ("SIMGIT_NO_UPDATE_CHECK", "1")] {
+    for env in [("CI", "true"), ("ROOM_NO_UPDATE_CHECK", "1")] {
         let output = fixture.session_start("0", &[env]);
         assert_eq!(
             output.status.code(),
@@ -2604,7 +2616,7 @@ fn every_event_refuses_a_newer_state_format() {
     let create = fixture.hook(&[], create_payload("s2", &fixture.repo));
     assert_ne!(create.status.code(), Some(0));
     assert!(stderr(&create).contains(refusal), "{}", stderr(&create));
-    assert!(!branch_exists(&fixture.repo, "simgit/s2"));
+    assert!(!branch_exists(&fixture.repo, "room-agent/s2"));
 
     let stop = fixture.hook(&[], stop_payload("a1", &fixture.repo));
     assert!(stderr(&stop).contains(refusal), "{}", stderr(&stop));
@@ -2613,5 +2625,59 @@ fn every_event_refuses_a_newer_state_format() {
     assert_ne!(remove.status.code(), Some(0));
     assert!(stderr(&remove).contains(refusal), "{}", stderr(&remove));
     assert!(path.is_dir());
-    assert!(branch_exists(&fixture.repo, "simgit/agent-a1"));
+    assert!(branch_exists(&fixture.repo, "room-agent/agent-a1"));
+}
+
+/// Worktrees simgit made before the rename, on `simgit/<name>` branches, are
+/// still the hook's: create reuses one, and stop and remove clean them up.
+/// New ones go on `room-agent/<name>` under `.room`.
+#[test]
+fn the_hook_keeps_owning_worktrees_made_before_the_rename() {
+    let fixture = HookFixture::new();
+    let new = create_worktree(&fixture, "s1");
+    assert_eq!(branch_of(&new), "room-agent/s1");
+    let root = fixture.root.canonicalize().expect("canonical root");
+    assert!(new.starts_with(root.join(".room")), "{}", new.display());
+
+    let legacy = fixture.root.join(".simgit/repo");
+    let old = legacy.join("s2");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "simgit/s2",
+            old.to_str().unwrap(),
+        ],
+    );
+    let old = old.canonicalize().expect("canonical old");
+    assert_eq!(create_worktree(&fixture, "s2"), old, "create reuses it");
+
+    let agent = legacy.join("agent");
+    git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "simgit/agent-a7",
+            agent.to_str().unwrap(),
+        ],
+    );
+    let stop = fixture.hook(&[], stop_payload("a7", &fixture.repo));
+    assert_eq!(stop.status.code(), Some(0), "{}", stderr(&stop));
+    assert!(!agent.exists(), "{}", stderr(&stop));
+    assert!(!branch_exists(&fixture.repo, "simgit/agent-a7"));
+
+    let remove = fixture.hook(&[], remove_payload(&old));
+    assert_eq!(remove.status.code(), Some(0), "{}", stderr(&remove));
+    assert!(!old.exists());
+    assert!(!branch_exists(&fixture.repo, "simgit/s2"));
+    assert!(
+        !fixture.root.join(".simgit").exists(),
+        "its empty root goes too"
+    );
 }

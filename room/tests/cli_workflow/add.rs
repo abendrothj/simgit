@@ -40,9 +40,9 @@ fn failed_allocation_does_not_delete_a_competing_branch() {
         &wrapper,
         "#!/bin/sh\n\
          if [ \"$2\" = worktree ] && [ \"$3\" = add ]; then\n\
-           \"$SIMGIT_TEST_REAL_GIT\" -C \"$SIMGIT_TEST_REPO\" branch agent/race \"$SIMGIT_TEST_COMMIT\" || exit\n\
+           \"$ROOM_TEST_REAL_GIT\" -C \"$ROOM_TEST_REPO\" branch agent/race \"$ROOM_TEST_COMMIT\" || exit\n\
          fi\n\
-         exec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n",
+         exec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
@@ -54,9 +54,9 @@ fn failed_allocation_does_not_delete_a_competing_branch() {
     let output = fixture
         .command()
         .env("PATH", path)
-        .env("SIMGIT_TEST_REAL_GIT", real_git)
-        .env("SIMGIT_TEST_REPO", &fixture.repo)
-        .env("SIMGIT_TEST_COMMIT", &commit)
+        .env("ROOM_TEST_REAL_GIT", real_git)
+        .env("ROOM_TEST_REPO", &fixture.repo)
+        .env("ROOM_TEST_COMMIT", &commit)
         .args(["add", "agent/race", "--path"])
         .arg(&fixture.worktree)
         .output()
@@ -190,7 +190,7 @@ fn default_worktree_path_stays_outside_the_git_directory() {
     );
     assert_eq!(
         path.parent().unwrap().canonicalize().unwrap(),
-        fixture.root.join(".simgit/repo").canonicalize().unwrap()
+        fixture.root.join(".room/repo").canonicalize().unwrap()
     );
     assert!(path
         .file_name()
@@ -226,8 +226,8 @@ fn cow_materialization_reproduces_the_checkout_git_would_make() {
 
     let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
-        .env_remove("SIMGIT_POPULATE")
-        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env_remove("ROOM_POPULATE")
+        .env_remove("ROOM_WORKTREE_ROOT")
         .args(["add", "agent/clone"])
         .output()
         .unwrap();
@@ -325,12 +325,10 @@ fn sparse_worktrees_check_out_only_the_requested_directories() {
     // fuse-overlayfs backend rejects --sparse by design and is skipped.
     let create = |mode: Option<&str>, branch: &str| {
         let mut command = isolated(env!("CARGO_BIN_EXE_room"));
-        command
-            .current_dir(&repo)
-            .env_remove("SIMGIT_WORKTREE_ROOT");
+        command.current_dir(&repo).env_remove("ROOM_WORKTREE_ROOT");
         match mode {
-            Some(mode) => command.env("SIMGIT_POPULATE", mode),
-            None => command.env_remove("SIMGIT_POPULATE"),
+            Some(mode) => command.env("ROOM_POPULATE", mode),
+            None => command.env_remove("ROOM_POPULATE"),
         };
         command
             .args(["add", branch, "--sparse", "alpha/sub"])
@@ -438,8 +436,8 @@ fn sparse_index_setting_stays_in_its_worktree() {
 
     let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
-        .env_remove("SIMGIT_WORKTREE_ROOT")
-        .env("SIMGIT_POPULATE", "checkout")
+        .env_remove("ROOM_WORKTREE_ROOT")
+        .env("ROOM_POPULATE", "checkout")
         .args(["add", "agent/scoped", "--sparse", "alpha"])
         .output()
         .unwrap();
@@ -507,7 +505,7 @@ fn overlapping_sparse_cones_allocate_clean_worktrees() {
         let target = fixture.root.join(branch.replace('/', "-"));
         let mut command = fixture.command();
         command
-            .env("SIMGIT_POPULATE", mode)
+            .env("ROOM_POPULATE", mode)
             .args(["add", branch, "--path"])
             .arg(&target);
         for cone in cones {
@@ -543,7 +541,7 @@ fn add_into_an_empty_directory_under_an_unwritable_parent_checks_out() {
     fs::set_permissions(&jobs, fs::Permissions::from_mode(0o555)).unwrap();
     let output = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["--json", "add", "job1", "--path"])
         .arg(&job)
         .output()
@@ -793,7 +791,7 @@ fn concurrent_allocations_of_different_branches_all_succeed() {
            sleep 0.2\n\
            rm -rf \"$pending\"\n\
          fi\n\
-         exec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n",
+         exec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
@@ -806,7 +804,7 @@ fn concurrent_allocations_of_different_branches_all_succeed() {
         let mut command = fixture.command();
         command
             .env("PATH", &path)
-            .env("SIMGIT_TEST_REAL_GIT", &real_git)
+            .env("ROOM_TEST_REAL_GIT", &real_git)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         command
@@ -977,7 +975,7 @@ fn checkout_allocation_runs_the_post_checkout_hook_without_git_hook() {
            version) echo 'git version 2.34.1'; exit 0 ;;\n\
            hook) echo \"git: 'hook' is not a git command. See 'git --help'.\" >&2; exit 1 ;;\n\
          esac\n\
-         exec \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n",
+         exec \"$ROOM_TEST_REAL_GIT\" \"$@\"\n",
     )
     .unwrap();
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
@@ -989,7 +987,7 @@ fn checkout_allocation_runs_the_post_checkout_hook_without_git_hook() {
     let mut command = fixture.command();
     command
         .env("PATH", path)
-        .env("SIMGIT_TEST_REAL_GIT", real_git);
+        .env("ROOM_TEST_REAL_GIT", real_git);
     let hook = fixture.repo.join(".git/hooks/post-checkout");
     assert_checkout_runs_post_checkout_hook(&fixture, &mut command, &hook);
 }
@@ -1032,7 +1030,7 @@ fn default_backend_allocation_runs_the_post_checkout_hook() {
     let fixture = Fixture::new();
     let hook = fixture.repo.join(".git/hooks/post-checkout");
     let mut command = fixture.command();
-    command.env_remove("SIMGIT_POPULATE");
+    command.env_remove("ROOM_POPULATE");
     assert_checkout_runs_post_checkout_hook(&fixture, &mut command, &hook);
 }
 
@@ -1041,7 +1039,7 @@ fn default_backend_allocation_runs_the_post_checkout_hook() {
 fn sparse_allocation_runs_the_post_checkout_hook() {
     let fixture = Fixture::new();
     let mut command = fixture.command();
-    command.env_remove("SIMGIT_POPULATE");
+    command.env_remove("ROOM_POPULATE");
     assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
 }
 
@@ -1051,7 +1049,7 @@ fn sparse_allocation_runs_the_post_checkout_hook() {
 fn sparse_checkout_mode_runs_the_post_checkout_hook_once() {
     let fixture = Fixture::new();
     let mut command = fixture.command();
-    command.env("SIMGIT_POPULATE", "checkout");
+    command.env("ROOM_POPULATE", "checkout");
     assert_sparse_allocation_runs_post_checkout_once(&fixture, command);
 }
 
@@ -1106,8 +1104,8 @@ fn post_checkout_hook_runs_without_git_dir() {
     ] {
         let mut command = fixture.command();
         match mode {
-            Some(mode) => command.env("SIMGIT_POPULATE", mode),
-            None => command.env_remove("SIMGIT_POPULATE"),
+            Some(mode) => command.env("ROOM_POPULATE", mode),
+            None => command.env_remove("ROOM_POPULATE"),
         };
         success(
             &command
@@ -1154,7 +1152,7 @@ fn hooks_path_dev_null_disables_the_post_checkout_hook() {
     install_logging_hook(&fixture, &fixture.repo.join(".git/hooks/post-checkout"));
     git(&fixture.repo, &["config", "core.hooksPath", "/dev/null"]);
     let mut command = fixture.command();
-    command.env_remove("SIMGIT_POPULATE");
+    command.env_remove("ROOM_POPULATE");
     success(
         &command
             .args(["add", "agent/quiet", "--path"])
@@ -1177,7 +1175,7 @@ fn a_failing_post_checkout_hook_on_the_default_backend_keeps_the_worktree() {
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let target = fixture.root.join("kept");
     let mut command = fixture.command();
-    command.env_remove("SIMGIT_POPULATE");
+    command.env_remove("ROOM_POPULATE");
     let output = command
         .args(["add", "agent/kept", "--path"])
         .arg(&target)
@@ -1231,8 +1229,8 @@ fn add_accepts_an_empty_destination_but_refuses_a_populated_one() {
     success(
         &isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.repo)
-            .env_remove("SIMGIT_POPULATE")
-            .env_remove("SIMGIT_WORKTREE_ROOT")
+            .env_remove("ROOM_POPULATE")
+            .env_remove("ROOM_WORKTREE_ROOT")
             .args(["add", "agent/prepared-clone", "--path"])
             .arg(&cloned)
             .output()
@@ -1302,13 +1300,13 @@ fn allocation_survives_a_concurrent_prune() {
     // A checkout never takes `.git` away; the CoW backends do.
     let command = || {
         let mut command = fixture.command();
-        command.env_remove("SIMGIT_POPULATE");
+        command.env_remove("ROOM_POPULATE");
         command
     };
     let unlock = git_wrapper(
         &fixture,
         "if [ \"$3\" = status ]; then\n\
-           \"$SIMGIT_TEST_REAL_GIT\" \"$@\"\n\
+           \"$ROOM_TEST_REAL_GIT\" \"$@\"\n\
            status=$?\n\
            sleep 0.1\n\
            exit $status\n\
@@ -1492,7 +1490,7 @@ fn a_killed_allocation_leaves_a_lock_that_unlock_clears() {
 
     assert_eq!(
         while_allocating,
-        format!("simgit: allocating (pid {allocator})")
+        format!("room: allocating (pid {allocator})")
     );
     assert!(!refused.status.success(), "unlock ignored a live allocator");
     assert!(
@@ -1502,7 +1500,7 @@ fn a_killed_allocation_leaves_a_lock_that_unlock_clears() {
     );
     assert_eq!(
         locked(&fixture),
-        format!("simgit: allocating (pid {allocator})")
+        format!("room: allocating (pid {allocator})")
     );
 
     let unlocked = fixture.run(&["--json", "unlock", "agent/killed"]);
@@ -1594,7 +1592,7 @@ fn prune_during_population_keeps_the_registration() {
         &format!(
             "if [ \"$1\" = -C ] && [ \"$3\" = reset ]; then\n\
                mv \"$2/.git\" \"$2/.git-aside\" || exit\n\
-               \"$SIMGIT_TEST_REAL_GIT\" -C '{repo}' worktree prune || exit\n\
+               \"$ROOM_TEST_REAL_GIT\" -C '{repo}' worktree prune || exit\n\
                mv \"$2/.git-aside\" \"$2/.git\" || exit\n\
              fi\n",
             repo = fixture.repo.display(),
@@ -1667,7 +1665,7 @@ fn a_retained_overlay_keeps_its_allocation_lock() {
     let output = fixture
         .command()
         .env("PATH", path)
-        .env("SIMGIT_POPULATE", "overlay")
+        .env("ROOM_POPULATE", "overlay")
         .args(["add", "agent/overlaid", "--path"])
         .arg(&target)
         .output()
@@ -1693,7 +1691,7 @@ fn a_retained_overlay_keeps_its_allocation_lock() {
     assert!(
         entry["locked"]
             .as_str()
-            .is_some_and(|reason| reason.starts_with("simgit: allocating (pid ")),
+            .is_some_and(|reason| reason.starts_with("room: allocating (pid ")),
         "{entry}"
     );
     let unlocked = fixture.run(&["--json", "unlock", "agent/overlaid"]);
@@ -1716,7 +1714,7 @@ fn a_failed_gitlink_restore_keeps_the_allocation_lock() {
     let output = fixture
         .command()
         .env("PATH", path)
-        .env("SIMGIT_POPULATE", "overlay")
+        .env("ROOM_POPULATE", "overlay")
         .args(["add", "agent/overlaid", "--path"])
         .arg(&target)
         .output()
@@ -1738,7 +1736,7 @@ fn a_failed_gitlink_restore_keeps_the_allocation_lock() {
         .collect();
     assert_eq!(locked.len(), 1, "{locked:?}");
     assert!(
-        locked[0].starts_with("simgit: allocating (pid "),
+        locked[0].starts_with("room: allocating (pid "),
         "{locked:?}"
     );
 }
@@ -1856,7 +1854,7 @@ fn failed_ephemeral_marker_reports_the_cause_and_removes_its_new_branch() {
     let env = git_wrapper(
         &fixture,
         "if [ \"$2\" = worktree ] && [ \"$3\" = add ]; then\n\
-           \"$SIMGIT_TEST_REAL_GIT\" \"$@\" || exit $?\n\
+           \"$ROOM_TEST_REAL_GIT\" \"$@\" || exit $?\n\
            for admin in \"${1#--git-dir=}\"/worktrees/*/; do mkdir \"${admin}simgit-ephemeral\"; done\n\
            exit 0\n\
          fi\n",
@@ -1941,7 +1939,7 @@ fn an_allocation_waiting_for_a_baseline_build_says_so() {
     let fixture = Fixture::new();
     let doctor = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["--json", "doctor"])
         .output()
         .unwrap();
@@ -1968,7 +1966,7 @@ fn an_allocation_waiting_for_a_baseline_build_says_so() {
         fixture
             .command()
             .envs(env.iter().cloned())
-            .env_remove("SIMGIT_POPULATE")
+            .env_remove("ROOM_POPULATE")
             .args(["--json", "add", branch])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -2040,7 +2038,7 @@ fn a_repository_path_that_is_not_utf8_is_refused_by_name() {
     git(&repo, &["commit", "-qm", "initial"]);
     let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
-        .env_remove("SIMGIT_WORKTREE_ROOT")
+        .env_remove("ROOM_WORKTREE_ROOT")
         .args(["add", "agent/x"])
         .output()
         .unwrap();
@@ -2061,7 +2059,7 @@ fn lfs_skip_smudge_gets_its_own_baseline() {
     let fixture = Fixture::new();
     let doctor = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["--json", "doctor"])
         .output()
         .unwrap();
@@ -2073,7 +2071,7 @@ fn lfs_skip_smudge_gets_its_own_baseline() {
     }
     for (branch, skip) in [("agent/pointers", true), ("agent/content", false)] {
         let mut command = fixture.command();
-        command.env_remove("SIMGIT_POPULATE");
+        command.env_remove("ROOM_POPULATE");
         if skip {
             command.env("GIT_LFS_SKIP_SMUDGE", "1");
         } else {
@@ -2096,7 +2094,7 @@ fn lfs_skip_smudge_gets_its_own_baseline() {
 
     let doctor = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["--json", "doctor"])
         .output()
         .unwrap();
@@ -2130,4 +2128,42 @@ fn add_resolves_a_relative_path_against_the_directory_it_runs_in() {
     let expected = fixture.root.canonicalize().unwrap().join("relative");
     assert_eq!(created["path"], expected.to_str().unwrap());
     assert!(expected.join(".git").is_file());
+}
+
+/// `ROOM_WORKTREE_ROOT` says where worktrees go, and `SIMGIT_WORKTREE_ROOT`,
+/// its old name, still does when it is unset. Without either they go in
+/// `.room/<repo>` beside the repository.
+#[test]
+fn worktree_root_reads_room_then_simgit() {
+    let fixture = Fixture::new();
+    let parent_of = |branch: &str, env: &[(&str, &Path)]| {
+        let mut command = fixture.command();
+        command.env_remove("ROOM_WORKTREE_ROOT");
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let output = command.args(["--json", "add", branch]).output().unwrap();
+        success(&output);
+        let added: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        Path::new(added["path"].as_str().unwrap())
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    };
+    let new = fixture.root.join("new");
+    let old = fixture.root.join("old");
+    let room = parent_of("a", &[("ROOM_WORKTREE_ROOT", &new)]);
+    assert_eq!(room, new.canonicalize().unwrap());
+    let simgit = parent_of("b", &[("SIMGIT_WORKTREE_ROOT", &old)]);
+    assert_eq!(simgit, old.canonicalize().unwrap());
+    let both = parent_of(
+        "c",
+        &[("ROOM_WORKTREE_ROOT", &new), ("SIMGIT_WORKTREE_ROOT", &old)],
+    );
+    assert_eq!(both, new.canonicalize().unwrap());
+    let default = parent_of("d", &[]);
+    assert_eq!(
+        default,
+        fixture.root.canonicalize().unwrap().join(".room/repo")
+    );
 }

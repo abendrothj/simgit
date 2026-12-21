@@ -66,9 +66,10 @@ fn eligible(json: bool, quiet: bool, stderr_terminal: bool, set: &dyn Fn(&str) -
     !json && !quiet && stderr_terminal && !switched_off(set)
 }
 
-/// `CI` and `SIMGIT_NO_UPDATE_CHECK` turn off the notice and its check.
+/// `CI` and `ROOM_NO_UPDATE_CHECK` (or `SIMGIT_NO_UPDATE_CHECK`, its name
+/// before the rename) turn off the notice and its check.
 fn switched_off(set: &dyn Fn(&str) -> bool) -> bool {
-    set("CI") || set("SIMGIT_NO_UPDATE_CHECK")
+    set("CI") || set("ROOM_NO_UPDATE_CHECK") || set("SIMGIT_NO_UPDATE_CHECK")
 }
 
 /// `$XDG_CACHE_HOME/simgit`, else `$HOME/.cache/simgit`.
@@ -145,6 +146,7 @@ mod tests {
             "stderr is not a terminal"
         );
         assert!(!eligible(false, false, true, &|name| name == "CI"));
+        assert!(!eligible(false, false, true, &|name| name == "ROOM_NO_UPDATE_CHECK"));
         assert!(!eligible(false, false, true, &|name| name == "SIMGIT_NO_UPDATE_CHECK"));
     }
 

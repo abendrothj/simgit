@@ -62,7 +62,7 @@ pub(super) fn holder_at(repo: &RepoContext, path: &Path) -> Result<Option<LockHo
         return Ok(None);
     }
     let holder = match fs::read_to_string(path) {
-        Ok(contents) if !is_simgit_lock(&contents) => LockHolder::Git {
+        Ok(contents) if !is_own_lock(&contents) => LockHolder::Git {
             reason: Some(contents.trim().to_owned()).filter(|reason| !reason.is_empty()),
         },
         // A killed `run` or allocation leaves its lock naming a dead pid.
@@ -139,25 +139,27 @@ pub struct WorktreeLock {
 }
 
 /// The lock file's single line. It doubles as Git's lock reason — `git
-/// worktree list` and `simgit list` echo it — so it stays one readable line,
+/// worktree list` and `room list` echo it — so it stays one readable line,
 /// and it names the launching process so a stranded lock can be told apart
 /// from a live one.
 fn lock_contents() -> String {
-    format!("simgit: workspace in use (pid {})\n", std::process::id())
+    format!("room: workspace in use (pid {})\n", std::process::id())
 }
 
 /// Git's lock reason for a worktree that is still being allocated. It names
 /// the allocator in the shape `lock_owner_pid` reads, so `unlock` clears it
 /// once a killed allocator is gone and refuses while it runs.
 pub(super) fn allocation_lock_reason() -> String {
-    format!("simgit: allocating (pid {})", std::process::id())
+    format!("room: allocating (pid {})", std::process::id())
 }
 
-/// True for a lock simgit wrote: `run` and allocation locks all start with
-/// `simgit:`. Anything else was set with `git worktree lock` and guards
-/// something simgit cannot see, such as a worktree on removable media.
-fn is_simgit_lock(contents: &str) -> bool {
-    contents.starts_with("simgit:")
+/// True for a lock room wrote: `run` and allocation locks all start with
+/// `room:`, or `simgit:` from before the rename. Anything else was set with
+/// `git worktree lock` and guards something room cannot see, such as a
+/// worktree on removable media. simgit 0.5 reads `room:` as such a lock, so it
+/// refuses to clear one instead of stealing it.
+fn is_own_lock(contents: &str) -> bool {
+    contents.starts_with("room:") || contents.starts_with("simgit:")
 }
 
 /// The process id recorded in a lock file. Locks written before simgit
@@ -691,7 +693,7 @@ fn unlock_resolved(repo: &RepoContext, lookup: TargetLookup) -> Result<Unlocked>
         };
         Err(Refused::new(repo, refusal).at(Step::Unlock).into())
     };
-    if let Some(contents) = contents.filter(|contents| !is_simgit_lock(contents)) {
+    if let Some(contents) = contents.filter(|contents| !is_own_lock(contents)) {
         let reason = Some(contents.trim().to_owned()).filter(|reason| !reason.is_empty());
         return refused(LockHolder::Git { reason });
     }
@@ -1067,7 +1069,7 @@ mod tests {
         )?;
         let path = worktree_lock_path(&repo, &target)?;
         let allocation = fs::read_to_string(&path)?;
-        assert!(allocation.starts_with("simgit: allocating"), "{allocation}");
+        assert!(allocation.starts_with("room: allocating"), "{allocation}");
         let self_pid = std::process::id() as i32;
         let done = AtomicBool::new(false);
         let (taken, (reads, unlocked)) = std::thread::scope(|scope| {
@@ -1084,10 +1086,7 @@ mod tests {
             let taken = (0..100).try_for_each(|_| -> Result<()> {
                 let lock = WorktreeLock::take_over_allocation(&repo, &target)?;
                 let contents = fs::read_to_string(&path)?;
-                assert!(
-                    contents.starts_with("simgit: workspace in use"),
-                    "{contents}"
-                );
+                assert!(contents.starts_with("room: workspace in use"), "{contents}");
                 // Keep the lock file, and put Git's allocation lock back in one step.
                 std::mem::forget(lock);
                 let staged = path.with_file_name("allocation.staged");
@@ -1296,6 +1295,18 @@ mod tests {
         fs::create_dir(&stray)?;
         assert!(repo.lock(&stray).is_err());
         Ok(())
+    }
+
+    /// Locks are written as room's and read as ours with either name, so a
+    /// lock simgit left before the rename is still cleared and refused alike.
+    #[test]
+    fn locks_from_before_the_rename_are_still_ours() {
+        assert!(lock_contents().starts_with("room: workspace in use (pid "));
+        assert!(allocation_lock_reason().starts_with("room: allocating (pid "));
+        assert!(is_own_lock(&lock_contents()));
+        assert!(is_own_lock("simgit: workspace in use (pid 1)\n"));
+        assert!(is_own_lock("simgit: allocating (pid 1)"));
+        assert!(!is_own_lock("reviewing on the laptop"));
     }
 
     #[test]

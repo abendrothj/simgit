@@ -305,7 +305,7 @@ fn prune_keeps_a_baseline_only_a_detached_worktree_reaches() {
     git(&fixture.repo, &["switch", "-q", "-"]);
     let added = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["add", "--detach", "--base", &commit, "--path"])
         .arg(fixture.root.join("detached"))
         .output()
@@ -342,7 +342,7 @@ fn prune_retries_a_reachability_check_that_met_a_placeholder_head() {
     git(&fixture.repo, &["switch", "-q", "-"]);
     let added = fixture
         .command()
-        .env_remove("SIMGIT_POPULATE")
+        .env_remove("ROOM_POPULATE")
         .args(["add", "agent/tmp", "--base", &gone])
         .output()
         .unwrap();

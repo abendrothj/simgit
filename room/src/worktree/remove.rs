@@ -14,8 +14,8 @@ use super::registry::{
 use super::registry::{lookup_worktree_target_in, spec_is_path};
 use super::repo::{
     canonical_path, default_worktree_path, git_common_command, git_failure, git_output_at,
-    git_output_common, git_path_output, run_command, run_git_at,
-    run_retrying_half_written_registration,
+    git_output_common, git_path_output, legacy_worktree_path, run_command, run_git_at,
+    run_retrying_half_written_registration, setting, LEGACY_WORKTREE_DIR, WORKTREE_DIR,
 };
 use super::{overlay, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
@@ -318,32 +318,40 @@ fn holds_a_file(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-/// Drop the `.simgit/<repo>` scaffolding once its last worktree is gone, so
-/// removing every worktree leaves no empty directories beside the repository.
-/// Only empty directories are removed, and only up to the `.simgit` root.
+/// Drop the `.room/<repo>` scaffolding once its last worktree is gone, so
+/// removing every worktree leaves no empty directories beside the repository;
+/// `.simgit/<repo>` likewise for a worktree made there before the rename.
+/// Only empty directories are removed, and only up to that root.
 fn prune_empty_worktree_dirs(repo: &RepoContext, target: &Path) {
-    if std::env::var_os("SIMGIT_WORKTREE_ROOT").is_some() {
+    if setting("WORKTREE_ROOT").is_some() {
         // A directory the user chose is theirs to keep, empty or not.
         return;
     }
-    let Some(root) = default_worktree_path(repo, "unused")
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-    else {
-        return;
-    };
-    if target.parent() != Some(root.as_path())
-        || !root
-            .ancestors()
-            .any(|dir| dir.file_name() == Some(OsStr::new(".simgit")))
-    {
-        return;
-    }
-    // Up to and including `.simgit`, stopping at the first that is not empty.
-    for dir in root.ancestors() {
-        if fs::remove_dir(dir).is_err() || dir.file_name() == Some(OsStr::new(".simgit")) {
-            break;
+    let roots = [
+        (WORKTREE_DIR, default_worktree_path(repo, "unused")),
+        (LEGACY_WORKTREE_DIR, legacy_worktree_path(repo, "unused")),
+    ];
+    for (top, path) in roots {
+        let Some(root) = path
+            .ok()
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+        else {
+            continue;
+        };
+        if target.parent() != Some(root.as_path())
+            || !root
+                .ancestors()
+                .any(|dir| dir.file_name() == Some(OsStr::new(top)))
+        {
+            continue;
         }
+        // Up to and including the root, stopping at the first that is not empty.
+        for dir in root.ancestors() {
+            if fs::remove_dir(dir).is_err() || dir.file_name() == Some(OsStr::new(top)) {
+                break;
+            }
+        }
+        return;
     }
 }
 
