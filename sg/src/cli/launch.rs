@@ -1,21 +1,23 @@
 //! Command launch and workspace selection, independent of the chosen agent.
 
-use super::add::{
+use crate::worktree::add::{
     check_creation_args, create_worktree, refuse_occupied, refuse_sparse_overlay,
     select_populate_mode, CreatedWorktree,
 };
-use super::locks::held_by_live_simgit;
-use super::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
-use super::registry::{
+use crate::worktree::locks::held_by_live_simgit;
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim, WorktreeLock};
+use crate::worktree::registry::{
     admin_dirs, list_worktrees, mark_ephemeral, registration_gone, short_branch,
     worktree_admin_dir, worktree_description, WorktreeEntry,
 };
-use super::remove::{deleted_worktree_settings, drop_deleted_registration, remove_file_if_present};
-use super::repo::{
+use crate::worktree::remove::{
+    deleted_worktree_settings, drop_deleted_registration, remove_file_if_present,
+};
+use crate::worktree::repo::{
     canonical_path, discover_repo, git_failure, git_output_common, nearest_existing_directory,
     working_tree_at,
 };
-use super::{overlay, shell_quote, Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{overlay, shell_quote, Caller, RepoContext, WorktreeAdd};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -608,11 +610,11 @@ fn pick_worktree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::create_worktree;
-    use crate::commands::worktree::locks::BranchClaim;
-    use crate::commands::worktree::repo::discover_repo;
-    use crate::commands::worktree::test_support::{Fixture, SpawnLoad};
-    use crate::commands::worktree::WorktreeAdd;
+    use crate::worktree::add::create_worktree;
+    use crate::worktree::locks::BranchClaim;
+    use crate::worktree::repo::discover_repo;
+    use crate::worktree::test_support::{Fixture, SpawnLoad};
+    use crate::worktree::WorktreeAdd;
     use anyhow::Result;
     use std::path::PathBuf;
 

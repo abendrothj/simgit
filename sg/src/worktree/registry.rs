@@ -56,7 +56,7 @@ pub(super) fn admin_head(repo: &RepoContext, admin: &Path) -> Result<AdminHead> 
     }
 }
 
-pub(super) fn short_branch(reference: &str) -> &str {
+pub(crate) fn short_branch(reference: &str) -> &str {
     reference.strip_prefix("refs/heads/").unwrap_or(reference)
 }
 
@@ -161,12 +161,12 @@ fn is_registered_worktree(repo: &RepoContext, entries: &[WorktreeEntry], path: &
 /// Whether a worktree's directory is gone while its registration stays: what
 /// `rm -rf` leaves. An unreadable path is not gone, and neither is an overlay,
 /// which `simgit repair` remounts from the state it keeps elsewhere.
-pub(super) fn registration_gone(repo: &RepoContext, path: &Path) -> bool {
+pub(crate) fn registration_gone(repo: &RepoContext, path: &Path) -> bool {
     matches!(path.try_exists(), Ok(false)) && overlay::state(repo, path).is_none()
 }
 
 /// Find the worktree checked out on `branch`, if any, via Git's registry.
-pub(super) fn worktree_path_for_branch(
+pub(crate) fn worktree_path_for_branch(
     repo: &RepoContext,
     branch: &str,
 ) -> Result<Option<PathBuf>> {
@@ -182,7 +182,7 @@ fn path_for_branch(entries: &[WorktreeEntry], branch: &str) -> Option<PathBuf> {
         .map(|entry| entry.path.clone())
 }
 
-pub(super) fn worktree_description(
+pub(crate) fn worktree_description(
     repo: &RepoContext,
     admins: &HashMap<PathBuf, PathBuf>,
     entry: &WorktreeEntry,
@@ -265,11 +265,11 @@ pub fn list(json_output: bool) -> Result<()> {
 }
 
 /// A linked worktree as reported by `git worktree list --porcelain`.
-pub(super) struct WorktreeEntry {
-    pub(super) path: PathBuf,
-    pub(super) head: Option<String>,
-    pub(super) branch: Option<String>,
-    pub(super) is_main: bool,
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) head: Option<String>,
+    pub(crate) branch: Option<String>,
+    pub(crate) is_main: bool,
 }
 
 /// `git worktree list --porcelain -z`, which reads every registration.
@@ -278,7 +278,7 @@ pub(super) fn git_worktree_list(repo: &RepoContext) -> Result<Output> {
     git_output_common(repo, ["worktree", "list", "--porcelain", "-z"])
 }
 
-pub(super) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
+pub(crate) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
     let output = git_worktree_list(repo)?;
     if !output.status.success() {
         return Err(git_failure("git worktree list --porcelain", &output));
@@ -331,12 +331,12 @@ fn parse_worktree_list(stdout: &[u8]) -> Vec<WorktreeEntry> {
     entries
 }
 
-pub(super) fn worktree_admin_dir(worktree: &Path) -> Result<PathBuf> {
+pub(crate) fn worktree_admin_dir(worktree: &Path) -> Result<PathBuf> {
     overlay::live_git_dir(worktree)
         .with_context(|| format!("{} names no git dir", worktree.display()))
 }
 
-pub(super) fn mark_ephemeral(worktree: &Path) -> Result<()> {
+pub(crate) fn mark_ephemeral(worktree: &Path) -> Result<()> {
     let admin = worktree_admin_dir(worktree)?;
     fs::write(admin.join("simgit-ephemeral"), b"").context("write ephemeral marker")?;
     Ok(())
@@ -354,7 +354,7 @@ pub(super) fn mark_mode(worktree: &Path, mode: PopulateMode) -> Result<()> {
 /// Every registration's admin dir, keyed by the worktree its `gitdir` names.
 /// Read once, so listing spawns no `git` per worktree; an entry that cannot be
 /// read is left out, and `listed` finds that worktree's admin dir as before.
-pub(super) fn admin_dirs(repo: &RepoContext) -> HashMap<PathBuf, PathBuf> {
+pub(crate) fn admin_dirs(repo: &RepoContext) -> HashMap<PathBuf, PathBuf> {
     let mut admins = HashMap::new();
     let Ok(entries) = fs::read_dir(repo.common_git_dir.join("worktrees")) else {
         return admins;
@@ -453,7 +453,7 @@ pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<serde_json::Val
     stale
 }
 
-pub(super) fn worktree_dirty(worktree: &Path) -> Result<bool> {
+pub(crate) fn worktree_dirty(worktree: &Path) -> Result<bool> {
     // Untracked files count whatever `status.showUntrackedFiles` says: an
     // overlay's teardown deletes them itself.
     let output = git_output_at(
@@ -469,11 +469,11 @@ pub(super) fn worktree_dirty(worktree: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::remove::teardown_worktree;
-    use crate::commands::worktree::repo::{canonical_path, discover_repo, resolve_commit};
-    use crate::commands::worktree::test_support::{add_git_worktree, Fixture};
-    use crate::commands::worktree::Caller;
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::remove::teardown_worktree;
+    use crate::worktree::repo::{canonical_path, discover_repo, resolve_commit};
+    use crate::worktree::test_support::{add_git_worktree, Fixture};
+    use crate::worktree::Caller;
     use anyhow::Result;
     use std::fs;
 

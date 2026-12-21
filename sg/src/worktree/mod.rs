@@ -8,25 +8,22 @@
 use clap::Args;
 use std::path::{Path, PathBuf};
 
-mod add;
+pub(crate) mod add;
 mod cow;
 mod doctor;
-mod hook;
+pub(crate) mod fetch;
 mod index;
-mod launch;
-mod locks;
+pub(crate) mod locks;
 mod maintenance;
-mod overlay;
-mod registry;
-mod remove;
-mod repo;
+pub(crate) mod overlay;
+pub(crate) mod registry;
+pub(crate) mod remove;
+pub(crate) mod repo;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use add::add;
 pub use doctor::doctor;
-pub use hook::{check_requires_before_parsing, hook, hook_arguments, WorktreeHook};
-pub use launch::{run_in_worktree, WorktreeRun};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
@@ -132,7 +129,7 @@ pub(super) enum PopulateMode {
 }
 
 impl PopulateMode {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::CowClone => "cow-clone",
             Self::Overlay => "overlay",
@@ -174,7 +171,7 @@ impl Caller {
     }
 
     /// The step after keeping a detached worktree's commit.
-    fn then_remove(self, repo: &RepoContext, target: &Path) -> String {
+    pub(crate) fn then_remove(self, repo: &RepoContext, target: &Path) -> String {
         match self {
             Caller::Cli => "then remove it".to_owned(),
             Caller::Hook => format!(

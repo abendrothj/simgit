@@ -25,7 +25,7 @@ pub(super) fn worktree_lock_path(repo: &RepoContext, target: &Path) -> Result<Pa
 /// Refuse a locked worktree, and one whose lock cannot be found: an unknown
 /// lock state is not permission to tear anything down. Returns the lock's
 /// path, which for a linked worktree lies in its registration.
-pub(super) fn ensure_unlocked(repo: &RepoContext, target: &Path) -> Result<PathBuf> {
+pub(crate) fn ensure_unlocked(repo: &RepoContext, target: &Path) -> Result<PathBuf> {
     let path = worktree_lock_path(repo, target).map_err(|cause| {
         anyhow::anyhow!(
             "cannot tell whether {} is locked: {cause:#}",
@@ -103,7 +103,7 @@ pub(super) fn unfinished_worktree(target: &Path, discard: &str) -> anyhow::Error
 
 /// Refuse to reuse the worktree at `target`, whose lock is `lock`, when it
 /// was never populated; see `unfinished`.
-pub(super) fn refuse_unfinished(repo: &RepoContext, lock: &Path, target: &Path) -> Result<()> {
+pub(crate) fn refuse_unfinished(repo: &RepoContext, lock: &Path, target: &Path) -> Result<()> {
     if unfinished(lock) {
         let discard = format!("`{}`", discard_unfinished(repo, target));
         return Err(unfinished_worktree(target, &discard));
@@ -137,7 +137,7 @@ pub(super) fn lock_present(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-pub(super) struct WorktreeLock {
+pub(crate) struct WorktreeLock {
     path: Option<PathBuf>,
 }
 
@@ -164,7 +164,7 @@ fn is_simgit_lock(contents: &str) -> bool {
 }
 
 /// Whether the lock file at `path` is one a live simgit process holds.
-pub(super) fn held_by_live_simgit(path: &Path) -> bool {
+pub(crate) fn held_by_live_simgit(path: &Path) -> bool {
     fs::read_to_string(path).is_ok_and(|contents| {
         is_simgit_lock(&contents) && lock_owner_pid(&contents).is_some_and(process_alive)
     })
@@ -198,7 +198,7 @@ pub(super) fn lock_owner_of(path: &Path) -> Option<i32> {
 /// anything. Success means the process is there; `EPERM` means it is there but
 /// owned by another user, which is still a reason not to steal its lock; only
 /// `ESRCH` means it is gone.
-pub(super) fn process_alive(pid: i32) -> bool {
+pub(crate) fn process_alive(pid: i32) -> bool {
     use crate::kill;
     // SAFETY: `kill` takes two integers and dereferences nothing, and signal 0
     // delivers no signal, so the call only reports whether the pid is live.
@@ -211,7 +211,7 @@ pub(super) fn process_alive(pid: i32) -> bool {
 /// The process named by a `<pid><separator><uuid>` token exactly as simgit
 /// writes one: a temporary file's with `.`, a fetch ref's with `-`. Anything
 /// else names no process, so it is never taken for a dead one's.
-pub(super) fn temp_owner(token: &str, separator: char) -> Option<i32> {
+pub(crate) fn temp_owner(token: &str, separator: char) -> Option<i32> {
     let (pid, uuid) = token.split_once(separator)?;
     let canonical = Uuid::parse_str(uuid)
         .is_ok_and(|parsed| parsed.hyphenated().to_string() == uuid.to_ascii_lowercase());
@@ -282,7 +282,7 @@ fn pending_path(path: &Path) -> Result<PathBuf> {
 }
 
 impl WorktreeLock {
-    pub(super) fn acquire(repo: &RepoContext, target: &Path) -> Result<Self> {
+    pub(crate) fn acquire(repo: &RepoContext, target: &Path) -> Result<Self> {
         let path = worktree_lock_path(repo, target)?;
         // Published complete: a lock created empty and then written reads, for
         // an instant, as Git's lock with no reason, which is refused as not
@@ -335,7 +335,7 @@ impl WorktreeLock {
     /// created into its `run` lock, so gc never finds that worktree unlocked
     /// before the command starts. The rename replaces one complete lock with
     /// another, so no reader sees it missing or empty, and the owner pid stays.
-    pub(super) fn take_over_allocation(repo: &RepoContext, target: &Path) -> Result<Self> {
+    pub(crate) fn take_over_allocation(repo: &RepoContext, target: &Path) -> Result<Self> {
         let path = worktree_lock_path(repo, target)?;
         let ours = fs::read_to_string(&path)
             .is_ok_and(|contents| contents.trim_end() == allocation_lock_reason());
@@ -360,11 +360,11 @@ impl WorktreeLock {
     }
 
     /// The lock file while it is held, in the worktree's registration.
-    pub(super) fn path(&self) -> Option<&Path> {
+    pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 
-    pub(super) fn release(mut self) -> Result<()> {
+    pub(crate) fn release(mut self) -> Result<()> {
         if let Some(path) = self.path.take() {
             remove_file_if_present(&path)?;
         }
@@ -420,7 +420,7 @@ pub(super) struct PathClaim {
 }
 
 impl PathClaim {
-    pub(super) fn acquire(repo: &RepoContext, target: &Path) -> Result<Self> {
+    pub(crate) fn acquire(repo: &RepoContext, target: &Path) -> Result<Self> {
         let file = open_claim_file(repo, "paths", target.as_os_str().as_encoded_bytes())?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
@@ -445,7 +445,7 @@ impl PathClaim {
 /// a per-branch file that is never deleted, so a second allocator fails at
 /// once, a killed one releases it with its process, and there is no stale
 /// claim to take over.
-pub(super) struct BranchClaim {
+pub(crate) struct BranchClaim {
     _file: fs::File,
 }
 
@@ -454,7 +454,7 @@ impl BranchClaim {
         open_claim_file(repo, "branches", branch.as_bytes())
     }
 
-    pub(super) fn acquire(repo: &RepoContext, branch: &str) -> Result<Self> {
+    pub(crate) fn acquire(repo: &RepoContext, branch: &str) -> Result<Self> {
         let file = Self::open(repo, branch)?;
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
@@ -469,7 +469,7 @@ impl BranchClaim {
     }
 
     /// Like `acquire`, but waits for the holder instead of failing.
-    pub(super) fn acquire_blocking(repo: &RepoContext, branch: &str) -> Result<Self> {
+    pub(crate) fn acquire_blocking(repo: &RepoContext, branch: &str) -> Result<Self> {
         let file = Self::open(repo, branch)?;
         file.lock()
             .with_context(|| format!("claim the branch '{branch}'"))?;
@@ -491,7 +491,7 @@ pub(super) struct BaselineBuildClaim {
 
 impl BaselineBuildClaim {
     /// `name` is the baseline's cache name; `commit` is what messages show.
-    pub(super) fn acquire(repo: &RepoContext, name: &str, commit: &str) -> Result<Self> {
+    pub(crate) fn acquire(repo: &RepoContext, name: &str, commit: &str) -> Result<Self> {
         let file = open_claim_file(repo, "baselines", name.as_bytes())?;
         let context = || format!("claim building the baseline for {commit}");
         match file.try_lock() {
@@ -524,7 +524,7 @@ pub(super) struct RegistryLock {
 }
 
 impl RegistryLock {
-    fn path(repo: &RepoContext) -> PathBuf {
+    pub(crate) fn path(repo: &RepoContext) -> PathBuf {
         state_dir(&repo.common_git_dir)
             .join("claims")
             .join("registry.lock")
@@ -689,12 +689,10 @@ pub fn unlock(args: WorktreeUnlock, json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::{allocate_git_worktree, WorktreeKind};
-    use crate::commands::worktree::overlay;
-    use crate::commands::worktree::repo::{discover_repo, resolve_commit, state_dir};
-    use crate::commands::worktree::test_support::{
-        add_git_worktree, file_identity, files_under, Fixture,
-    };
+    use crate::worktree::add::{allocate_git_worktree, WorktreeKind};
+    use crate::worktree::overlay;
+    use crate::worktree::repo::{discover_repo, resolve_commit, state_dir};
+    use crate::worktree::test_support::{add_git_worktree, file_identity, files_under, Fixture};
     use anyhow::{Context, Result};
     use std::fs;
     use std::path::{Path, PathBuf};

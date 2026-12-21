@@ -52,15 +52,15 @@ pub fn add(mut args: WorktreeAdd, json: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) struct CreatedWorktree {
-    pub(super) target: PathBuf,
-    pub(super) branch: Option<String>,
+pub(crate) struct CreatedWorktree {
+    pub(crate) target: PathBuf,
+    pub(crate) branch: Option<String>,
     pub(super) base: String,
-    pub(super) mode: PopulateMode,
+    pub(crate) mode: PopulateMode,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum WorktreeKind {
+pub(crate) enum WorktreeKind {
     NewBranch,
     ExistingBranch,
     Detached,
@@ -73,7 +73,7 @@ pub(super) enum WorktreeKind {
 /// The worktree is returned still under its allocation lock. The caller
 /// releases it with `release_allocation_lock`, or `run` takes it over with
 /// `WorktreeLock::take_over_allocation`, so gc never sees it unlocked first.
-pub(super) fn create_worktree(
+pub(crate) fn create_worktree(
     repo: &RepoContext,
     cwd: &Path,
     args: &WorktreeAdd,
@@ -211,7 +211,7 @@ pub(super) fn create_worktree(
 
 /// The checks of `args` that need nothing but the arguments, so a caller can
 /// make them before it changes anything.
-pub(super) fn check_creation_args(args: &WorktreeAdd) -> Result<()> {
+pub(crate) fn check_creation_args(args: &WorktreeAdd) -> Result<()> {
     if args.attach && args.detach {
         bail!("cannot attach an existing branch with --detach");
     }
@@ -224,7 +224,7 @@ pub(super) fn check_creation_args(args: &WorktreeAdd) -> Result<()> {
     validate_sparse(&args.sparse).map(drop)
 }
 
-pub(super) fn refuse_sparse_overlay(sparse: &[String], mode: PopulateMode) -> Result<()> {
+pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: PopulateMode) -> Result<()> {
     if !sparse.is_empty() && mode == PopulateMode::Overlay {
         bail!(
             "--sparse is not supported by the fuse-overlayfs backend: the lower \
@@ -238,7 +238,7 @@ pub(super) fn refuse_sparse_overlay(sparse: &[String], mode: PopulateMode) -> Re
 /// Refuse a destination that holds something. An empty directory holds
 /// nothing to lose, and harnesses routinely pre-create one per job; anything
 /// else is someone's data.
-pub(super) fn refuse_occupied(target: &Path) -> Result<()> {
+pub(crate) fn refuse_occupied(target: &Path) -> Result<()> {
     if target.exists() && !directory_is_empty(target) {
         bail!("worktree path already exists: {}", target.display());
     }
@@ -248,7 +248,7 @@ pub(super) fn refuse_occupied(target: &Path) -> Result<()> {
 /// Choose how to populate the worktree. Prefers per-file reflink, then
 /// fuse-overlayfs, then a plain checkout. `SIMGIT_POPULATE` (reflink | overlay |
 /// checkout) forces a specific mode and errors if it is unavailable.
-pub(super) fn select_populate_mode(
+pub(crate) fn select_populate_mode(
     repo: &RepoContext,
     target_parent: &Path,
     require_cow: bool,
@@ -377,7 +377,7 @@ fn register_worktree(
 
 /// Drop the lock `register_worktree` took, once the worktree is whole or its
 /// allocation has failed.
-pub(super) fn release_allocation_lock(repo: &RepoContext, target: &Path) -> Result<()> {
+pub(crate) fn release_allocation_lock(repo: &RepoContext, target: &Path) -> Result<()> {
     // Remove this allocation's own lock file directly. `git worktree unlock`
     // does no more, but reads every registration to find it, under the
     // registry lock, which made each allocation wait on all the others.
@@ -977,14 +977,14 @@ fn rollback_created_worktree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::locks::{allocation_lock_reason, BranchClaim};
-    use crate::commands::worktree::remove::remove_worktree_force;
-    use crate::commands::worktree::repo::{
+    use crate::worktree::locks::{allocation_lock_reason, BranchClaim};
+    use crate::worktree::remove::remove_worktree_force;
+    use crate::worktree::repo::{
         discover_repo, git_common_command, git_output_common, git_path_output, resolve_commit,
         run_command,
     };
-    use crate::commands::worktree::test_support::{add_cow_worktree, add_git_worktree, Fixture};
-    use crate::commands::worktree::{cow, overlay, WorktreeAdd};
+    use crate::worktree::test_support::{add_cow_worktree, add_git_worktree, Fixture};
+    use crate::worktree::{cow, overlay, WorktreeAdd};
     use anyhow::{Context, Result};
     use std::fs;
     use std::path::PathBuf;

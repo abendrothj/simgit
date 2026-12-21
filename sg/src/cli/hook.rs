@@ -1,24 +1,22 @@
 //! `simgit hook <provider>`: adapt an agent harness's hook payload to simgit.
 
-use super::add::release_allocation_lock;
 use super::launch::{resolve_registered, Resolved};
-use super::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
-use super::locks::{process_alive, temp_owner};
-use super::registry::{
+use crate::worktree::add::release_allocation_lock;
+use crate::worktree::fetch::fetch_change;
+use crate::worktree::locks::{ensure_unlocked, refuse_unfinished, BranchClaim};
+use crate::worktree::registry::{
     list_worktrees, registration_gone, worktree_dirty, worktree_path_for_branch, WorktreeEntry,
 };
-use super::remove::{drop_deleted_registration, teardown_worktree};
-use super::repo::{
-    canonical_path, default_worktree_path, discover_repo, git_common_command, git_failure,
-    git_output_common, output_retrying_half_written_registration, safe_path_component,
+use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
+use crate::worktree::repo::{
+    canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
+    safe_path_component,
 };
-use super::{Caller, RepoContext, WorktreeAdd};
+use crate::worktree::{Caller, RepoContext, WorktreeAdd};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, ValueEnum};
-use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 #[derive(Args)]
 pub struct WorktreeHook {
@@ -54,7 +52,7 @@ pub fn hook(args: WorktreeHook, json: bool) -> Result<()> {
     let HookProvider::ClaudeCode = args.provider;
     match payload["hook_event_name"].as_str() {
         Some("SessionStart") => {
-            if let Some(message) = crate::commands::update::notice::session_start_message() {
+            if let Some(message) = crate::cli::update::notice::session_start_message() {
                 println!("{}", serde_json::json!({ "systemMessage": message }));
             }
             Ok(())
@@ -172,135 +170,11 @@ fn default_base(repo: &RepoContext) -> Result<String> {
     .to_owned())
 }
 
-/// Where a fetch lands: `<pid>-<uuid>` under this prefix, so that `prune`
-/// can tell a killed create's ref from a running one's.
-const FETCH_REFS: &str = "refs/simgit/fetch/";
-
 /// The change number in a `pr-<n>` name: `pr-` plus ASCII digits only, kept as
 /// text so it reaches the refspec verbatim whatever its size.
 fn change_number(name: &str) -> Option<&str> {
     let digits = name.strip_prefix("pr-")?;
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(digits)
-}
-
-/// Fetch a change's head from origin as Claude Code does natively, trying the
-/// GitHub ref and then the GitLab one, and return its commit.
-///
-/// Each fetch lands in its own temporary ref: the shared `FETCH_HEAD` would let
-/// two parallel creates for different changes read each other's commit.
-fn fetch_change(repo: &RepoContext, number: &str) -> Result<String> {
-    for remote_ref in [
-        format!("pull/{number}/head"),
-        format!("merge-requests/{number}/head"),
-    ] {
-        let temporary = format!(
-            "{FETCH_REFS}{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        );
-        let fetched = fetch_ref(repo, &format!("+{remote_ref}:{temporary}"))?;
-        if !fetched.status.success() {
-            let complaint = String::from_utf8_lossy(&fetched.stderr);
-            // Only a ref the remote lacks means "try the other forge's ref".
-            if complaint.contains("couldn't find remote ref") {
-                continue;
-            }
-            bail!(
-                "pull request {number}: fetching {remote_ref} from origin failed: {}",
-                fetch_complaint(&complaint)
-            );
-        }
-        let commit = git_output_common(
-            repo,
-            ["rev-parse", "--verify", &format!("{temporary}^{{commit}}")],
-        )?;
-        let deleted = git_output_common(repo, ["update-ref", "-d", &temporary])?;
-        if !commit.status.success() {
-            return Err(git_failure("read the fetched commit", &commit));
-        }
-        if !deleted.status.success() {
-            return Err(git_failure("delete the temporary fetch ref", &deleted));
-        }
-        return Ok(String::from_utf8_lossy(&commit.stdout).trim().to_owned());
-    }
-    bail!(
-        "pull request {number}: neither pull/{number}/head nor merge-requests/{number}/head could be fetched from origin"
-    )
-}
-
-/// Delete the fetch refs that creates killed before deleting them left, once
-/// the process each names is gone; a running one's, and one that names no
-/// process, are kept. Best effort, like `remove_dead_pending`.
-pub(super) fn remove_dead_fetch_refs(repo: &RepoContext) {
-    let Ok(listed) = git_output_common(repo, ["for-each-ref", "--format=%(refname)", FETCH_REFS])
-    else {
-        return;
-    };
-    let dead: String = String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .filter(|reference| {
-            reference
-                .strip_prefix(FETCH_REFS)
-                .and_then(|name| temp_owner(name, '-'))
-                .is_some_and(|pid| !process_alive(pid))
-        })
-        .map(|reference| format!("delete {reference}\n"))
-        .collect();
-    if !listed.status.success() || dead.is_empty() {
-        return;
-    }
-    // One transaction for them all rather than a `git` per ref.
-    let mut command = git_common_command(repo);
-    command
-        .args(["update-ref", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(mut child) = command.spawn() {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(dead.as_bytes());
-        }
-        let _ = child.wait();
-    }
-}
-
-/// `git fetch origin <refspec>`, retried when its connectivity check died on a
-/// worktree registration another allocation was half-way through writing.
-fn fetch_ref(repo: &RepoContext, refspec: &str) -> Result<std::process::Output> {
-    // No terminal prompt: a credential request must fail, not hang the hook.
-    // Git's own prompts obey the variable; ssh's need the terminal gone.
-    let mut command = git_common_command(repo);
-    // SAFETY: between fork and exec the closure only calls `setsid`, which is
-    // async-signal-safe, and reads `errno`.
-    unsafe {
-        command.pre_exec(|| match crate::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
-    command.env("GIT_TERMINAL_PROMPT", "0").args([
-        "fetch",
-        "--quiet",
-        "--no-write-fetch-head",
-        "origin",
-        refspec,
-    ]);
-    output_retrying_half_written_registration(&mut command)
-}
-
-/// The line of a failed fetch's stderr that says what went wrong: Git's first
-/// `fatal:` line, since the last is often advice such as "and the repository
-/// exists.".
-fn fetch_complaint(stderr: &str) -> &str {
-    let mut lines = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    lines
-        .clone()
-        .find(|line| line.starts_with("fatal:"))
-        .or_else(|| lines.next_back())
-        .unwrap_or("no error output")
 }
 
 /// Create or reuse the worktree for the payload's `name` and print its path,
@@ -589,7 +463,7 @@ fn on_subagent_stop(payload: &serde_json::Value) -> Result<()> {
 fn subagent_stop_note(error: &anyhow::Error) -> String {
     format!(
         "simgit: SubagentStop: {}",
-        crate::one_line(&format!("{error:#}"))
+        super::one_line(&format!("{error:#}"))
     )
 }
 
@@ -681,7 +555,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        crate::commands::worktree::test_support::isolate_git_config();
+        crate::worktree::test_support::isolate_git_config();
         let status = Command::new("git")
             .current_dir(dir)
             .args(args)

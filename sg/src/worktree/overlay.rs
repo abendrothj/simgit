@@ -13,9 +13,9 @@ use std::time::Duration;
 const OVERLAY_MARKER: &str = "simgit-overlay";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct State {
-    pub(super) overlay_dir: PathBuf,
-    pub(super) lower: Option<PathBuf>,
+pub(crate) struct State {
+    pub(crate) overlay_dir: PathBuf,
+    pub(crate) lower: Option<PathBuf>,
 }
 
 pub(super) fn supported() -> bool {
@@ -79,7 +79,7 @@ pub(super) fn state(repo: &RepoContext, worktree: &Path) -> Option<State> {
     read_state(&admin)
 }
 
-pub(super) fn read_state(admin: &Path) -> Option<State> {
+pub(crate) fn read_state(admin: &Path) -> Option<State> {
     let content = fs::read_to_string(admin.join(OVERLAY_MARKER)).ok()?;
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
         let overlay_dir = PathBuf::from(value.get("overlay_dir")?.as_str()?);
@@ -122,7 +122,7 @@ pub(super) fn registrations(repo: &RepoContext) -> Vec<(PathBuf, State)> {
     registrations
 }
 
-pub(super) fn worktree_for_branch(repo: &RepoContext, branch: &str) -> Option<PathBuf> {
+pub(crate) fn worktree_for_branch(repo: &RepoContext, branch: &str) -> Option<PathBuf> {
     let wanted = format!("refs/heads/{branch}");
     let entries = fs::read_dir(repo.common_git_dir.join("worktrees")).ok()?;
     for entry in entries.flatten() {
@@ -143,7 +143,7 @@ pub(super) fn worktree_for_branch(repo: &RepoContext, branch: &str) -> Option<Pa
     None
 }
 
-pub(super) fn branch(repo: &RepoContext, worktree: &Path) -> Option<String> {
+pub(crate) fn branch(repo: &RepoContext, worktree: &Path) -> Option<String> {
     let admin = admin_dir(repo, worktree)?;
     match admin_head(repo, &admin) {
         Ok(AdminHead::Branch(head)) => Some(head),
@@ -239,7 +239,7 @@ fn decode_mount_path(encoded: &str) -> PathBuf {
     )
 }
 
-pub(super) fn repair(repo: &RepoContext, worktree: &Path) -> Result<bool> {
+pub(crate) fn repair(repo: &RepoContext, worktree: &Path) -> Result<bool> {
     let Some(state) = state(repo, worktree) else {
         return Ok(false);
     };
@@ -342,10 +342,10 @@ pub(super) fn upper_visible(upper: &Path, view: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::registry::worktree_admin_dir;
-    use crate::commands::worktree::repo::{discover_repo, resolve_commit};
-    use crate::commands::worktree::test_support::{add_git_worktree, Fixture};
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::registry::worktree_admin_dir;
+    use crate::worktree::repo::{discover_repo, resolve_commit};
+    use crate::worktree::test_support::{add_git_worktree, Fixture};
     use anyhow::Result;
     use std::fs;
     use uuid::Uuid;

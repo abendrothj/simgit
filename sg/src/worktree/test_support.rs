@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 /// A checkout-backed allocation through to its unlock, as `create_worktree`
 /// finishes it, without the markers.
-pub(super) fn add_git_worktree(
+pub(crate) fn add_git_worktree(
     repo: &RepoContext,
     branch: &str,
     target: &Path,
@@ -28,7 +28,7 @@ pub(super) fn add_git_worktree(
 }
 
 /// `add_git_worktree` for the CoW backend.
-pub(super) fn add_cow_worktree(
+pub(crate) fn add_cow_worktree(
     repo: &RepoContext,
     branch: &str,
     target: &Path,
@@ -40,12 +40,12 @@ pub(super) fn add_cow_worktree(
     release_allocation_lock(repo, target)
 }
 
-pub(super) fn resolve_commit_at(worktree: &Path) -> Result<String> {
+pub(crate) fn resolve_commit_at(worktree: &Path) -> Result<String> {
     let output = git_output_at(worktree, ["rev-parse", "HEAD"])?;
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-pub(super) fn branch_exists(repo: &RepoContext, branch: &str) -> Result<bool> {
+pub(crate) fn branch_exists(repo: &RepoContext, branch: &str) -> Result<bool> {
     let reference = format!("refs/heads/{branch}");
     let output = git_output_common(repo, ["show-ref", "--verify", "--quiet", &reference])?;
     Ok(output.status.success())
@@ -54,13 +54,13 @@ pub(super) fn branch_exists(repo: &RepoContext, branch: &str) -> Result<bool> {
 /// Threads that keep spawning children, as parallel tests and a busy
 /// machine do. A child forked while a claim's file is open keeps its lock
 /// until it execs, even after the claim is dropped.
-pub(super) struct SpawnLoad {
+pub(crate) struct SpawnLoad {
     stop: Arc<std::sync::atomic::AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl SpawnLoad {
-    pub(super) fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let threads = (0..6)
             .map(|_| {
@@ -85,9 +85,9 @@ impl Drop for SpawnLoad {
     }
 }
 
-pub(super) struct Fixture {
-    pub(super) root: PathBuf,
-    pub(super) repo: PathBuf,
+pub(crate) struct Fixture {
+    pub(crate) root: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
 /// Keep the developer's Git configuration out of every `git` these tests run,
@@ -106,7 +106,7 @@ pub(crate) fn isolate_git_config() {
 }
 
 impl Fixture {
-    pub(super) fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         isolate_git_config();
         let root = std::env::temp_dir().join(format!("simgit-worktree-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
@@ -162,7 +162,7 @@ impl Drop for Fixture {
     }
 }
 
-pub(super) fn git<const N: usize>(path: &Path, args: [&str; N]) -> Result<()> {
+pub(crate) fn git<const N: usize>(path: &Path, args: [&str; N]) -> Result<()> {
     isolate_git_config();
     let mut command = Command::new("git");
     command.arg("-C").arg(path).args(args);
@@ -170,7 +170,7 @@ pub(super) fn git<const N: usize>(path: &Path, args: [&str; N]) -> Result<()> {
 }
 
 /// Every file under `dir`, at any depth.
-pub(super) fn files_under(dir: &Path) -> Result<HashSet<PathBuf>> {
+pub(crate) fn files_under(dir: &Path) -> Result<HashSet<PathBuf>> {
     let mut files = HashSet::new();
     if !dir.exists() {
         return Ok(files);
@@ -187,7 +187,7 @@ pub(super) fn files_under(dir: &Path) -> Result<HashSet<PathBuf>> {
 }
 
 /// Which file is at `path`, if any.
-pub(super) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     fs::symlink_metadata(path)
         .ok()

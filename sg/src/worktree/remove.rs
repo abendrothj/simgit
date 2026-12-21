@@ -20,7 +20,7 @@ use std::path::Path;
 
 /// Recheck dirty state at teardown so a command finishing during GC selection
 /// cannot turn a previously clean workspace into silently discarded work.
-pub(super) fn teardown_worktree(
+pub(crate) fn teardown_worktree(
     repo: &RepoContext,
     target: &Path,
     discard_dirty: bool,
@@ -168,7 +168,7 @@ fn drop_gone_registration(
 /// lock, a detached HEAD no ref reaches, or work the registration holds. Each
 /// refusal names its recovery; `then` is the caller's step after keeping a
 /// detached commit.
-pub(super) fn drop_deleted_registration(
+pub(crate) fn drop_deleted_registration(
     repo: &RepoContext,
     entry: &WorktreeEntry,
     then: &str,
@@ -193,7 +193,7 @@ pub(super) fn drop_deleted_registration(
 /// What a deleted worktree's registration records that reattaching keeps:
 /// whether it is ephemeral, and its cone-mode sparse directories (read only
 /// when `sparse` is true). An entry whose settings cannot be read is an error.
-pub(super) fn deleted_worktree_settings(
+pub(crate) fn deleted_worktree_settings(
     repo: &RepoContext,
     entry: &WorktreeEntry,
     sparse: bool,
@@ -388,7 +388,7 @@ fn remove_dir_if_present(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn remove_file_if_present(path: &Path) -> Result<()> {
+pub(crate) fn remove_file_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -713,10 +713,10 @@ pub(super) fn remove_worktree_force(repo: &RepoContext, target: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::repo::{discover_repo, resolve_commit, run_git_at};
-    use crate::commands::worktree::test_support::{add_git_worktree, resolve_commit_at, Fixture};
-    use crate::commands::worktree::{Caller, WorktreeRemove};
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
+    use crate::worktree::test_support::{add_git_worktree, resolve_commit_at, Fixture};
+    use crate::worktree::{Caller, WorktreeRemove};
     use anyhow::Result;
     use std::fs;
 

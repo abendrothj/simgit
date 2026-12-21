@@ -1,4 +1,4 @@
-use super::hook::remove_dead_fetch_refs;
+use super::fetch::remove_dead_fetch_refs;
 use super::locks::remove_dead_pending;
 use super::locks::{lock_present, lock_state, RegistryLock};
 use super::registry::{
@@ -618,16 +618,16 @@ fn parse_duration(text: &str) -> Result<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::worktree::add::WorktreeKind;
-    use crate::commands::worktree::registry::{list_worktrees, mark_ephemeral, worktree_admin_dir};
-    use crate::commands::worktree::repo::{
+    use crate::worktree::add::WorktreeKind;
+    use crate::worktree::registry::{list_worktrees, mark_ephemeral, worktree_admin_dir};
+    use crate::worktree::repo::{
         discover_repo, git_failure, git_output_at, git_output_common, resolve_commit, run_git_at,
         state_dir,
     };
-    use crate::commands::worktree::test_support::{
+    use crate::worktree::test_support::{
         add_git_worktree, branch_exists, git, resolve_commit_at, Fixture,
     };
-    use crate::commands::worktree::{cow, overlay};
+    use crate::worktree::{cow, overlay};
     use anyhow::{Context, Result};
     use std::collections::HashSet;
     use std::fs;
