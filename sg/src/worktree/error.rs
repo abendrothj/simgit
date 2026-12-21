@@ -106,7 +106,8 @@ pub enum LockHolder {
     /// Git's own lock (`git worktree lock`), with the reason it was given.
     Git { reason: Option<String> },
     /// A simgit process: `pid` is `None` for a lock written before simgit
-    /// recorded one, and `alive` whether that process still runs.
+    /// recorded one, and `alive` whether that process still runs; `false`
+    /// without a pid, since there is nothing to check and `unlock` clears it.
     Simgit { pid: Option<i32>, alive: bool },
 }
 

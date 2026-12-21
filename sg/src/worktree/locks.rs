@@ -62,7 +62,7 @@ pub(crate) fn lock_holder(
             let pid = lock_owner_pid(&contents);
             LockHolder::Simgit {
                 pid,
-                alive: pid.is_none_or(process_alive),
+                alive: pid.is_some_and(process_alive),
             }
         }
         Err(error) => return Err(unreadable_lock(repo, &path, &error)),
@@ -737,6 +737,27 @@ mod tests {
     /// Recovery from a stranded lock turns entirely on the lock naming its holder:
     /// without that, clearing one is a guess about whether a command is still
     /// writing the checkout.
+    /// A lock from before simgit recorded its pid names no process to check:
+    /// `unlock` clears it, so it is not reported as held by a live one.
+    #[test]
+    fn a_lock_without_a_pid_has_no_live_owner() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let base = resolve_commit(&repo, "HEAD")?;
+        let target = fixture.root.join("old");
+        add_git_worktree(&repo, "old", &target, &base, WorktreeKind::NewBranch, &[])?;
+        fs::write(worktree_lock_path(&repo, &target)?, "simgit: in use")?;
+        let (_, holder) = lock_holder(&repo, &target)?;
+        assert_eq!(
+            holder,
+            Some(LockHolder::Simgit {
+                pid: None,
+                alive: false
+            })
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_lock_names_its_owner_and_an_exited_owner_is_not_alive() -> Result<()> {
         let fixture = Fixture::new()?;
