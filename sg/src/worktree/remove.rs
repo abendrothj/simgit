@@ -514,6 +514,11 @@ pub(crate) fn remove_entry_if_unchanged(
         return Ok(switched(&entry));
     }
     let present = entry.path.exists();
+    // An overlay's mountpoint left without its mount, as after a reboot: the
+    // work is in the upper layer, out of view until `repair`.
+    if present && overlay::state(repo, &entry.path).is_some() && !overlay::is_mounted(&entry.path) {
+        return Ok(Outcome::Kept(Kept::Unmounted));
+    }
     if present {
         if worktree_dirty(&entry.path)? {
             return Ok(Outcome::Kept(Kept::Uncommitted));
@@ -591,7 +596,7 @@ pub enum Kept {
     },
     /// It is not on the created branch, or changed branch during the call.
     Switched { to: Option<String> },
-    /// An overlay worktree whose directory is not mounted.
+    /// An overlay worktree whose directory is not mounted; `repair` mounts it.
     Unmounted,
 }
 
@@ -908,7 +913,7 @@ mod tests {
     use super::*;
     use crate::worktree::add::WorktreeKind;
     use crate::worktree::error::{refusal_of, refused_of, Refusal, Step};
-    use crate::worktree::registry::list_worktrees;
+    use crate::worktree::registry::{list_worktrees, worktree_admin_dir};
     use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
     use crate::worktree::test_support::git;
     use crate::worktree::test_support::{
@@ -1097,6 +1102,31 @@ mod tests {
 
     fn created(branch: &str) -> BranchOrigin {
         BranchOrigin::Created(branch.to_owned())
+    }
+
+    /// After a reboot an overlay's mountpoint is left empty, its work in the
+    /// upper layer out of view: that is `Unmounted`, for `repair`, not an error.
+    #[test]
+    fn remove_if_unchanged_keeps_an_overlay_whose_mount_is_gone() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let path = new_branch(&repo, fixture.root.clone(), "mounted")?;
+        let overlay_dir = overlay::root(&repo.context().common_git_dir).join("saved");
+        fs::create_dir_all(overlay_dir.join("upper"))?;
+        fs::write(overlay_dir.join("upper/work.txt"), "unstaged")?;
+        overlay::write_marker(
+            &worktree_admin_dir(&path)?,
+            &overlay::State {
+                overlay_dir: overlay_dir.clone(),
+                lower: None,
+            },
+        )?;
+        fs::remove_dir_all(&path)?;
+        fs::create_dir(&path)?;
+        let outcome = repo.remove_if_unchanged(&path, created("mounted"))?;
+        assert_eq!(outcome, Outcome::Kept(Kept::Unmounted));
+        assert!(overlay_dir.join("upper/work.txt").is_file());
+        Ok(())
     }
 
     #[test]
