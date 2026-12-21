@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scaling benchmark: does simgit's "avoid N copies of the working tree" claim hold?
+# Scaling benchmark: does room's "avoid N copies of the working tree" claim hold?
 # Compares real host disk and time-to-ready for N `git worktree` checkouts vs
 # N native CoW-backed `room add` checkouts. See docs/scaling_benchmark.md.
 #
@@ -71,21 +71,21 @@ for N in $NS; do
   ROOMREPO="$WORK/bench-room"
   make_repo "$ROOMREPO"
   settle_disk
-  sg_before=$(used_kb "$WORK")
+  room_before=$(used_kb "$WORK")
   t0=$(now_ns)
   ( cd "$ROOMREPO"; for j in $(seq 1 "$N"); do "$ROOM" add "feat/s$j" >/dev/null 2>&1; done )
   t1=$(now_ns)
   settle_disk
-  sg_after=$(used_kb "$WORK")
-  sg_time=$(elapsed_s "$t1" "$t0")
-  sg_kb=$(kb "$ROOMREPO/.git/simgit")
-  sg_mb=$(awk -v k="$sg_kb" 'BEGIN{printf "%.1f", k/1024}')
-  sg_phys_mb=$(delta_mb "$sg_after" "$sg_before")
+  room_after=$(used_kb "$WORK")
+  room_time=$(elapsed_s "$t1" "$t0")
+  room_kb=$(kb "$ROOMREPO/.git/simgit")
+  room_mb=$(awk -v k="$room_kb" 'BEGIN{printf "%.1f", k/1024}')
+  room_phys_mb=$(delta_mb "$room_after" "$room_before")
   rm -rf "$ROOMREPO"
   settle_disk
 
   printf '%-6s | %-9s %-10s %-9s | %-9s %-10s %-9s\n' \
-    "$N" "$gw_mb" "$gw_phys_mb" "$gw_time" "$sg_mb" "$sg_phys_mb" "$sg_time"
+    "$N" "$gw_mb" "$gw_phys_mb" "$gw_time" "$room_mb" "$room_phys_mb" "$room_time"
 done
 
 echo

@@ -28,8 +28,8 @@ fn run_creates_executes_and_gc_removes_the_agent_worktree_and_branch() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "initial"]);
 
-    let sg = env!("CARGO_BIN_EXE_room");
-    let run = isolated(sg)
+    let room = env!("CARGO_BIN_EXE_room");
+    let run = isolated(room)
         .current_dir(&repo)
         .args(["run", "agent/test", "--ephemeral", "--path"])
         .arg(&worktree)
@@ -40,7 +40,7 @@ fn run_creates_executes_and_gc_removes_the_agent_worktree_and_branch() {
             "printf 'agent output\\n' > result.txt && git add . && git commit -qm agent-result",
         ])
         .output()
-        .expect("run sg run");
+        .expect("run room run");
     assert!(
         run.status.success(),
         "stderr: {}",
@@ -51,7 +51,7 @@ fn run_creates_executes_and_gc_removes_the_agent_worktree_and_branch() {
         "agent output\n"
     );
 
-    let gc = isolated(sg)
+    let gc = isolated(room)
         .current_dir(&repo)
         .args([
             "gc",
@@ -61,7 +61,7 @@ fn run_creates_executes_and_gc_removes_the_agent_worktree_and_branch() {
             "--delete-unmerged",
         ])
         .output()
-        .expect("run sg gc");
+        .expect("run room gc");
     assert!(
         gc.status.success(),
         "stderr: {}",
@@ -931,13 +931,13 @@ fn gc_cannot_reap_a_fresh_ephemeral_worktree_before_run_starts_its_command() {
                if [ \"$2\" = worktree ] && [ \"$3\" = add ]; then\n\
                  : > '{armed}'\n\
                elif [ -e '{armed}' ]; then\n\
-                 (cd '{repo}' && ROOM_TEST_RACE= '{sg}' gc --older-than 0s) >> '{log}' 2>&1\n\
+                 (cd '{repo}' && ROOM_TEST_RACE= '{room}' gc --older-than 0s) >> '{log}' 2>&1\n\
                fi\n\
              fi\n\
              exit $status\n",
             armed = armed.display(),
             repo = fixture.repo.display(),
-            sg = env!("CARGO_BIN_EXE_room"),
+            room = env!("CARGO_BIN_EXE_room"),
             log = log.display(),
         ),
     );

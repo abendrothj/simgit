@@ -1,5 +1,5 @@
-The simgit plugin makes Claude Code store every worktree it creates with simgit, copy-on-write and outside the repository.
+The room plugin makes Claude Code store every worktree it creates with room, copy-on-write and outside the repository.
 
-Install simgit: `brew install abendrothj/tap/simgit`, then add the plugin: `claude plugin install simgit --marketplace abendrothj/simgit`.
+Install room: `brew install abendrothj/tap/room`, then add the plugin: `claude plugin install room --marketplace abendrothj/room`.
 
 Details: [docs/agent-integration.md](../../docs/agent-integration.md#claude-code).

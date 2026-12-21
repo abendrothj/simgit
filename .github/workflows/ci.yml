@@ -64,8 +64,8 @@ jobs:
       - run: python3 tests/cli_picker.py
 
   minimums:
-    # The oldest Rust (rust-version) and Git that simgit supports, in one
-    # image: Rust 1.89 on Debian bookworm, whose Git is 2.39. simgit's own
+    # The oldest Rust (rust-version) and Git that room supports, in one
+    # image: Rust 1.89 on Debian bookworm, whose Git is 2.39. room's own
     # floor is Git 2.36, for `git worktree list -z`.
     runs-on: ubuntu-latest
     container: rust:1.89-bookworm

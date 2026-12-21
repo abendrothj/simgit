@@ -47,7 +47,7 @@ def read_all(paths: list[Path]) -> int:
 
 
 def durable_first_writes(paths: list[Path]) -> int:
-    payload = b"simgit-first-write".ljust(4096, b"\0")
+    payload = b"room-first-write".ljust(4096, b"\0")
     for path in paths:
         with path.open("r+b", buffering=0) as handle:
             handle.write(payload)

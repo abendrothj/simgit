@@ -146,7 +146,7 @@ def main():
         assert status != 0 and "cancelled" in output, output
         assert "no branch or tag reaches" in output, output
         assert f"git -C {repo} branch <name> {lost_sha}" in output, output
-        assert "then run again" in output and "simgit remove" not in output, output
+        assert "then run again" in output and "room remove" not in output, output
         assert "Choose another workspace." in output, output
         assert str(lost) in checked(repo, "git", "worktree", "list").stdout
         assert not lost.exists()
@@ -175,7 +175,7 @@ def main():
         assert not (repo / "marked").exists()
         assert not (repo / ".git/simgit-ephemeral").exists()
 
-        # An allocation by a live simgit process holds its target out of the way
+        # An allocation by a live room process holds its target out of the way
         # while it populates it: that is no deleted workspace. The same lock
         # left by a process that is gone is.
         gone = subprocess.Popen(["true"])
@@ -184,7 +184,7 @@ def main():
             held = root / name
             checked(repo, "git", "worktree", "add", "-b", name, str(held), "HEAD")
             checked(repo, "git", "worktree", "lock", "--reason",
-                    f"simgit: allocating (pid {pid})", str(held))
+                    f"room: allocating (pid {pid})", str(held))
             subprocess.run(["rm", "-rf", str(held)], check=True)
             line = [l for l in listing(repo).splitlines() if str(held) in l]
             assert len(line) == 1 and line[0].rstrip().endswith("[missing]") == marked, line

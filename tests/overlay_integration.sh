@@ -49,7 +49,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-# The default worktree root is `.simgit/repo` beside the repository, so every
+# The default worktree root is `.room/repo` beside the repository, so every
 # worktree, and its mount, lands under $tmp where cleanup finds it.
 mkdir "$tmp/repo"
 cd "$tmp/repo"
