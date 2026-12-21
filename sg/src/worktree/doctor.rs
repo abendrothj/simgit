@@ -1,8 +1,9 @@
 use super::add::select_populate_mode;
 use super::registry::{git_worktree_list, stale_worktree_registrations};
 use super::repo::{
-    absolute_path, default_worktree_path, discover_repo, enclosing_working_tree, filesystem_name,
-    lexical_normalize, nearest_existing_directory, resolved_path, state_format,
+    absolute_path, check_format, default_worktree_path, discover_repo, enclosing_working_tree,
+    filesystem_name, lexical_normalize, nearest_existing_directory, resolved_path, state_dir,
+    state_format,
 };
 use super::{cow, Mode, RepoContext};
 use anyhow::{Context, Result};
@@ -92,12 +93,22 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
     let root = lexical_normalize(&root);
     let probe = nearest_existing_directory(&root)?;
     let filesystem = filesystem_name(&probe);
-    let cow_supported = cow::clone_supported(&repo.common_git_dir, &probe).ok();
+    // State in a format this simgit does not know may be laid out otherwise:
+    // report the format without probing in it or reading it.
+    let format = state_format(repo).ok();
+    let refused = check_format(repo).err();
+    let cow_supported = match refused {
+        None => cow::clone_supported(&repo.common_git_dir, &probe).ok(),
+        Some(_) => cow_supported_without_repository(&probe),
+    };
     // A forced `SIMGIT_POPULATE` this machine cannot honour is a finding to
     // report, not a reason for `doctor` to fail.
-    let (populate_mode, populate_error) = match select_populate_mode(repo, &probe, false) {
-        Ok(mode) => (Some(mode), None),
-        Err(error) => (None, Some(format!("{error:#}"))),
+    let (populate_mode, populate_error) = match &refused {
+        Some(error) => (None, Some(format!("{error:#}"))),
+        None => match select_populate_mode(repo, &probe, false) {
+            Ok(mode) => (Some(mode), None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        },
     };
     let git_worktree = git_worktree_list(repo)?;
     let git_worktree_supported = git_worktree.status.success();
@@ -106,7 +117,14 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
     } else {
         Vec::new()
     };
-    let baselines = cow::baseline_inventory(&repo.common_git_dir)?;
+    let baselines = match refused {
+        None => cow::baseline_inventory(&repo.common_git_dir)?,
+        Some(_) => cow::BaselineInventory {
+            root: state_dir(&repo.common_git_dir).join("baselines"),
+            retained: Vec::new(),
+            retained_bytes: 0,
+        },
+    };
     let resolved_root = resolved_path(&root)?;
     let default_worktree_root_inside_repository = resolved_root
         .starts_with(resolved_path(&repo.top_level)?)
@@ -132,7 +150,7 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
                 retained: baselines.retained,
                 retained_bytes: baselines.retained_bytes,
             },
-            format: state_format(repo).ok(),
+            format,
         }),
     })
 }
@@ -199,6 +217,23 @@ mod tests {
         // Only copy-on-write keeps a baseline; a plain checkout has none.
         let baselines = usize::from(repository.populate_mode != Some(Mode::GitCheckout));
         assert_eq!(repository.baseline_cache.retained.len(), baselines);
+        Ok(())
+    }
+
+    /// A newer simgit may lay its state out differently: `doctor` reports the
+    /// format without reading or writing the layout it does not know.
+    #[test]
+    fn doctor_reports_a_newer_format_without_touching_its_state() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let state = fixture.repo.join(".git/simgit");
+        fs::create_dir_all(&state)?;
+        fs::write(state.join("format"), "2\n")?;
+        fs::write(state.join("baselines"), "not a directory in format 2")?;
+        let report = doctor(&fixture.repo)?;
+        let repository = report.repository.expect("inside a repository");
+        assert_eq!(repository.format, Some(2));
+        assert!(repository.baseline_cache.retained.is_empty());
+        assert!(!state.join("clone-probes").exists());
         Ok(())
     }
 
