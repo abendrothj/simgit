@@ -63,6 +63,7 @@ mod launch;
 mod render;
 pub mod update;
 
+use crate::worktree::locks::unlock_reference;
 use crate::worktree::remove::remove_reference;
 use crate::worktree::{emit, LockHolder, Mode, Repo, Worktree};
 use clap::{Parser, Subcommand};
@@ -209,6 +210,28 @@ fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
 }
 
 /// `simgit remove`: remove the worktree and print what went.
+fn unlock(args: args::UnlockArgs, json: bool) -> anyhow::Result<()> {
+    let repo = Repo::discover(&std::env::current_dir()?)?;
+    let unlocked = unlock_reference(&repo, args.target.as_deref())?;
+    // An absent target is said back as given.
+    let label = match &unlocked.path {
+        Some(path) => path.display().to_string(),
+        None => args.target.unwrap_or_default(),
+    };
+    if json {
+        emit(&json!({
+            "unlocked": label,
+            "was_locked": unlocked.was_locked,
+            "owner_pid": unlocked.owner_pid,
+        }));
+    } else if unlocked.was_locked {
+        println!("{label}");
+    } else {
+        println!("{label} (was not locked)");
+    }
+    Ok(())
+}
+
 fn list(json: bool) -> anyhow::Result<()> {
     let worktrees = Repo::discover(&std::env::current_dir()?)?.list()?;
     if !json {
@@ -344,7 +367,7 @@ fn run() -> std::result::Result<(), String> {
         Commands::List => list(json),
         Commands::Remove(args) => remove(args, json),
         Commands::Run(args) => launch::run_in_worktree(args, json),
-        Commands::Unlock(args) => crate::worktree::unlock(args.into(), json),
+        Commands::Unlock(args) => unlock(args, json),
         Commands::Hook(args) => hook::hook(args, json),
         Commands::Gc(args) => crate::worktree::gc(args.into(), json),
         Commands::Prune(args) => crate::worktree::prune(args.into(), json),

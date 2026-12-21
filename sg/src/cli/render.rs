@@ -72,6 +72,11 @@ fn problem_worded(problem: &Problem) -> String {
             "{context}the worktree is still locked; release it with: simgit unlock {}",
             shell_quote(path)
         ),
+        Problem::Relocked { path } => format!(
+            "workspace was locked again while it was being unlocked: {}\n\
+             run simgit unlock again to see what holds it",
+            path.display()
+        ),
     }
 }
 
@@ -155,6 +160,31 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
             };
             format!("{refusal}; remove it with {discard}")
         }
+        // `unlock` clears only a lock a dead simgit process left.
+        Refusal::Locked {
+            path,
+            holder: LockHolder::Git { reason },
+            ..
+        } if *step == Some(Step::Unlock) => format!(
+            "workspace is locked by Git{}, not by simgit: {}\n\
+             simgit unlock only clears its own locks; release this one with: \
+             git worktree unlock {}",
+            reason
+                .as_deref()
+                .map(|reason| format!(" (reason: {reason})"))
+                .unwrap_or_default(),
+            path.display(),
+            shell_quote(path)
+        ),
+        Refusal::Locked {
+            path,
+            holder: LockHolder::Simgit { pid: Some(pid), .. },
+            ..
+        } if *step == Some(Step::Unlock) => format!(
+            "workspace is in use by a running command (pid {pid}): {}\n\
+             stop that process, then run simgit unlock again",
+            path.display()
+        ),
         Refusal::Locked {
             path,
             holder:
@@ -396,6 +426,50 @@ mod tests {
                     holds it, remove it with: rm /repo main/.git/worktrees/a/locked";
         assert_eq!(cli, fact);
         assert_eq!(hook, fact);
+    }
+
+    #[test]
+    fn unlock_refusals_say_who_holds_the_lock() {
+        let locked = |holder| Refusal::Locked {
+            path: PathBuf::from("/wt/a b"),
+            holder,
+            unfinished: false,
+        };
+        let git = LockHolder::Git {
+            reason: Some("reviewing".into()),
+        };
+        let (cli, _) = at(locked(git), Some(Step::Unlock));
+        assert_eq!(
+            cli,
+            "workspace is locked by Git (reason: reviewing), not by simgit: /wt/a b\n\
+             simgit unlock only clears its own locks; release this one with: \
+             git worktree unlock '/wt/a b'"
+        );
+        let (cli, _) = at(locked(LockHolder::Git { reason: None }), Some(Step::Unlock));
+        assert!(
+            cli.starts_with("workspace is locked by Git, not by simgit"),
+            "{cli}"
+        );
+        let live = LockHolder::Simgit {
+            pid: Some(42),
+            alive: true,
+        };
+        let (cli, _) = at(locked(live), Some(Step::Unlock));
+        assert_eq!(
+            cli,
+            "workspace is in use by a running command (pid 42): /wt/a b\n\
+             stop that process, then run simgit unlock again"
+        );
+        let error = anyhow::Error::from(Problem::Relocked {
+            path: PathBuf::from("/wt/a"),
+        });
+        assert_eq!(
+            links(&error, Wording::Cli),
+            [
+                "workspace was locked again while it was being unlocked: /wt/a\n\
+              run simgit unlock again to see what holds it"
+            ]
+        );
     }
 
     #[test]

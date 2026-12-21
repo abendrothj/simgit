@@ -1,11 +1,12 @@
 use super::add::still_locked;
-use super::error::{Claim, LockHolder, Refusal, Refused, Step};
-use super::registry::{lookup_worktree_target, worktree_admin_dir, TargetLookup};
+use super::error::{Claim, LockHolder, Problem, Refusal, Refused, Step};
+use super::registry::{
+    list_worktrees, lookup_target, lookup_worktree_target, worktree_admin_dir, TargetLookup,
+};
 use super::remove::remove_file_if_present;
-use super::repo::{discover_repo, state_dir};
-use super::{emit, overlay, shell_quote, RepoContext};
+use super::repo::state_dir;
+use super::{overlay, shell_quote, Repo, RepoContext, Target};
 use anyhow::{bail, Context, Result};
-use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -591,83 +592,110 @@ pub(super) fn remove_read_lock(
     repo: &RepoContext,
     path: &Path,
     read: &ReadLock,
-    label: &str,
+    target: &Path,
 ) -> Result<()> {
     match read_lock(repo, path)? {
         Some(current) if current == *read => remove_file_if_present(path),
-        Some(_) => bail!(
-            "workspace was locked again while it was being unlocked: {label}\n\
-             run simgit unlock again to see what holds it"
-        ),
+        Some(_) => Err(Problem::Relocked {
+            path: target.to_path_buf(),
+        }
+        .into()),
         None => Ok(()),
     }
 }
 
-pub struct WorktreeUnlock {
-    /// Worktree path or branch name. Defaults to the worktree containing the
-    /// current directory.
-    pub target: Option<String>,
+/// What `Repo::unlock` did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Unlocked {
+    /// The worktree, symlinks resolved; `None` when the target named none.
+    pub path: Option<PathBuf>,
+    /// A lock was there, and is cleared.
+    pub was_locked: bool,
+    /// The process id the cleared lock recorded.
+    pub owner_pid: Option<i32>,
 }
 
-/// Clear a lock simgit itself left behind: the `run` lock of a killed launcher
-/// or the allocation lock of a killed `add`. A lock Git holds for someone else
+impl Repo {
+    /// Clear a lock a simgit process left behind when it died. A lock whose
+    /// process still runs, and Git's own lock, are refused. A target that is
+    /// not locked, or no longer exists, is no error: `Unlocked` says so.
+    pub fn unlock(&self, target: &Target) -> crate::worktree::Result<Unlocked> {
+        (|| {
+            let repo = self.context();
+            if let Target::Path(path) = target {
+                if !path.is_absolute() {
+                    bail!("the worktree path must be absolute: {}", path.display());
+                }
+            }
+            let lookup = lookup_target(repo, &list_worktrees(repo)?, target);
+            unlock_resolved(repo, lookup)
+        })()
+        .map_err(crate::worktree::Error::new)
+    }
+}
+
+/// `unlock` for the CLI's reference: a path relative to where it runs, else a
+/// branch, or (`None`) the worktree it runs in.
+pub(crate) fn unlock_reference(repo: &Repo, reference: Option<&str>) -> Result<Unlocked> {
+    let repo = repo.context();
+    unlock_resolved(repo, lookup_worktree_target(repo, reference)?)
+}
+
+/// The lock simgit itself left behind: the `run` lock of a killed launcher or
+/// the allocation lock of a killed `add`. A lock Git holds for someone else
 /// (`git worktree lock`) is refused, whatever it says, because it names no
 /// simgit process to have died.
 ///
-/// The lock names the launching process, so this refuses while that process is
-/// alive: the fix then is to stop it, not to force the lock and let two
-/// commands write the same checkout. That is why there is no override flag.
-/// Unlocking a workspace that is not locked is the state the caller asked for,
-/// so it succeeds — including when the workspace itself is already gone, which
-/// is what a recovery pass that crashed after cleanup sees when it retries.
-pub fn unlock(args: WorktreeUnlock, json: bool) -> Result<()> {
-    let repo = discover_repo(&std::env::current_dir()?)?;
-    let (label, lock_path) = match lookup_worktree_target(&repo, args.target.as_deref())? {
+/// The lock names the process, so this refuses while that process is alive:
+/// the fix then is to stop it, not to force the lock and let two commands
+/// write the same checkout. A target not locked, or already gone, is the
+/// state the caller asked for, which is what a recovery pass that crashed
+/// after cleanup sees when it retries.
+fn unlock_resolved(repo: &RepoContext, lookup: TargetLookup) -> Result<Unlocked> {
+    let (target, lock_path) = match lookup {
         TargetLookup::Found(target) | TargetLookup::Gone(target) => {
-            let path = worktree_lock_path(&repo, &target)?;
-            (target.display().to_string(), Some(path))
+            let path = worktree_lock_path(repo, &target)?;
+            (Some(target), Some(path))
         }
-        TargetLookup::Stray(path) => (path.display().to_string(), None),
-        TargetLookup::Absent(spec) => (spec, None),
+        TargetLookup::Stray(path) => (Some(path), None),
+        TargetLookup::Absent(_) => (None, None),
     };
     let read = match &lock_path {
-        Some(path) => read_lock(&repo, path)?,
+        Some(path) => read_lock(repo, path)?,
         None => None,
     };
     let contents = read.as_ref().map(|lock| lock.contents.as_str());
-    if let Some(contents) = contents.filter(|c| !is_simgit_lock(c)) {
-        bail!(
-            "workspace is locked by Git{}, not by simgit: {label}\n\
-             simgit unlock only clears its own locks; release this one with: \
-             git worktree unlock {}",
-            git_lock_reason(contents),
-            shell_quote(&label)
-        );
+    let refused = |holder| {
+        let path = target.clone().unwrap_or_default();
+        let unfinished = lock_path.as_deref().is_some_and(unfinished);
+        let refusal = Refusal::Locked {
+            path,
+            holder,
+            unfinished,
+        };
+        Err(Refused::new(repo, refusal).at(Step::Unlock).into())
+    };
+    if let Some(contents) = contents.filter(|contents| !is_simgit_lock(contents)) {
+        let reason = Some(contents.trim().to_owned()).filter(|reason| !reason.is_empty());
+        return refused(LockHolder::Git { reason });
     }
     let owner_pid = contents.and_then(lock_owner_pid);
     if let Some(pid) = owner_pid.filter(|pid| process_alive(*pid)) {
-        bail!(
-            "workspace is in use by a running command (pid {pid}): {label}\n\
-             stop that process, then run simgit unlock again"
-        );
+        let alive = true;
+        return refused(LockHolder::Simgit {
+            pid: Some(pid),
+            alive,
+        });
     }
-    let was_locked = read.is_some();
-    if let (Some(path), Some(read)) = (&lock_path, &read) {
-        remove_read_lock(&repo, path, read, &label)?;
+    if let (Some(path), Some(read), Some(target)) = (&lock_path, &read, &target) {
+        remove_read_lock(repo, path, read, target)?;
     }
-
-    if json {
-        emit(&json!({
-            "unlocked": label,
-            "was_locked": was_locked,
-            "owner_pid": owner_pid,
-        }));
-    } else if was_locked {
-        println!("{label}");
-    } else {
-        println!("{label} (was not locked)");
-    }
-    Ok(())
+    Ok(Unlocked {
+        path: target,
+        was_locked: read.is_some(),
+        owner_pid,
+    })
 }
 
 #[cfg(test)]
@@ -675,7 +703,7 @@ mod tests {
     use super::*;
     use crate::worktree::add::{allocate_git_worktree, WorktreeKind};
     use crate::worktree::overlay;
-    use crate::worktree::repo::{discover_repo, resolve_commit, state_dir};
+    use crate::worktree::repo::{canonical_path, discover_repo, resolve_commit, state_dir};
     use crate::worktree::test_support::{add_git_worktree, file_identity, files_under, Fixture};
     use anyhow::{Context, Result};
     use std::fs;
@@ -683,6 +711,75 @@ mod tests {
     use std::process::Command;
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
+
+    #[test]
+    fn unlock_clears_only_a_lock_a_dead_simgit_process_left() -> Result<()> {
+        use crate::worktree::error::Refusal;
+        use crate::worktree::{Repo, Target};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let context = repo.context();
+        let base = resolve_commit(context, "HEAD")?;
+        let target = fixture.root.join("held");
+        add_git_worktree(
+            context,
+            "held",
+            &target,
+            &base,
+            WorktreeKind::NewBranch,
+            &[],
+        )?;
+        let lock = worktree_lock_path(context, &target)?;
+        let by_path = || Target::Path(target.clone());
+
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn()?;
+        let dead_pid = child.id() as i32;
+        child.wait()?;
+        fs::write(
+            &lock,
+            format!("simgit: workspace in use (pid {dead_pid})\n"),
+        )?;
+        let unlocked = repo.unlock(&by_path())?;
+        assert!(unlocked.was_locked && !lock.exists());
+        assert_eq!(unlocked.owner_pid, Some(dead_pid));
+        assert_eq!(unlocked.path, Some(canonical_path(&target)));
+        let again = repo.unlock(&Target::Branch("held".into()))?;
+        assert!(!again.was_locked && again.owner_pid.is_none());
+        assert_eq!(again.path, unlocked.path);
+
+        let own = std::process::id() as i32;
+        fs::write(&lock, format!("simgit: workspace in use (pid {own})\n"))?;
+        let error = repo.unlock(&by_path()).unwrap_err();
+        assert!(
+            matches!(
+                error.refusal(),
+                Some(Refusal::Locked {
+                    holder: LockHolder::Simgit { pid: Some(pid), alive: true },
+                    ..
+                }) if *pid == own
+            ),
+            "{error}"
+        );
+        assert!(lock.exists());
+
+        fs::write(&lock, "reviewing\n")?;
+        let error = repo.unlock(&by_path()).unwrap_err();
+        assert!(
+            matches!(
+                error.refusal(),
+                Some(Refusal::Locked { holder: LockHolder::Git { reason: Some(reason) }, .. })
+                    if reason == "reviewing"
+            ),
+            "{error}"
+        );
+        assert!(lock.exists());
+
+        let absent = repo.unlock(&Target::Path(fixture.root.join("nowhere")))?;
+        assert!(!absent.was_locked && absent.path.is_none());
+        let relative = repo.unlock(&Target::Path(PathBuf::from("held")));
+        assert!(relative.unwrap_err().to_string().contains("absolute"));
+        Ok(())
+    }
 
     // Claims are `flock`s held per open file, so a second claim from this
     // same process conflicts as one from another process would.
@@ -822,7 +919,6 @@ mod tests {
             &[],
         )?;
         let path = worktree_lock_path(&repo, &target)?;
-        let label = target.display().to_string();
         let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn()?;
         let dead_pid = child.id();
         child.wait()?;
@@ -841,7 +937,7 @@ mod tests {
         let judged = read_lock(&repo, &path)?.expect("a stranded lock");
         fs::remove_file(&path)?;
         let live = WorktreeLock::acquire(&repo, &target)?;
-        assert!(remove_read_lock(&repo, &path, &judged, &label).is_err());
+        assert!(remove_read_lock(&repo, &path, &judged, &target).is_err());
         assert_eq!(
             lock_owner_of(&path),
             Some(std::process::id() as i32),
@@ -853,13 +949,13 @@ mod tests {
         strand()?;
         let judged = read_lock(&repo, &path)?.expect("a stranded lock");
         fs::remove_file(&path)?;
-        remove_read_lock(&repo, &path, &judged, &label)?;
+        remove_read_lock(&repo, &path, &judged, &target)?;
         assert!(!path.exists());
 
         // Unchanged since it was read: removed.
         strand()?;
         let judged = read_lock(&repo, &path)?.expect("a stranded lock");
-        remove_read_lock(&repo, &path, &judged, &label)?;
+        remove_read_lock(&repo, &path, &judged, &target)?;
         assert!(!path.exists());
         Ok(())
     }

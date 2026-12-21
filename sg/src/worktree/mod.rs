@@ -26,7 +26,7 @@ pub use add::{AddOptions, Added, Checkout, NewBranch, Warning};
 pub use doctor::doctor;
 pub(crate) use error::Step;
 pub use error::{Claim, Error, LockHolder, Refusal, Result};
-pub use locks::{unlock, WorktreeUnlock};
+pub use locks::Unlocked;
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::{Lock, Worktree};
 pub use remove::{BranchDeletion, BranchOrigin, Kept, Outcome, RemoveOptions, Removed, Target};

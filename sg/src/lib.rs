@@ -83,7 +83,7 @@ mod worktree;
 pub use worktree::{
     AddOptions, Added, BranchDeletion, BranchOrigin, Checkout, Claim, Error, Kept, Lock,
     LockHolder, Mode, NewBranch, Outcome, Refusal, RemoveOptions, Removed, Repo, Result, Target,
-    Warning, Worktree,
+    Unlocked, Warning, Worktree,
 };
 
 #[cfg(feature = "cli")]
