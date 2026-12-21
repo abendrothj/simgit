@@ -180,6 +180,17 @@ alias="$archive_dir/simgit"
 cmp -s "$canonical" "$alias" ||
 	die "release archive contained non-equivalent room and simgit binaries"
 
+# Another program may be called `room` or `simgit`: replace one only when it is
+# an earlier room or simgit, which every release since 0.3 marks with the
+# string cleanup_token. The file is read, never run.
+for name in room simgit; do
+	dest="$INSTALL_DIR/$name"
+	if [ -e "$dest" ] || [ -L "$dest" ]; then
+		LC_ALL=C grep -q -F cleanup_token "$dest" 2>/dev/null ||
+			die "$dest is not room or simgit; move it away or set ROOM_INSTALL_DIR"
+	fi
+done
+
 mkdir -p "$INSTALL_DIR" || die "could not create $INSTALL_DIR"
 stage_room="$(mktemp "$INSTALL_DIR/.room.XXXXXX")" ||
 	die "could not stage room in $INSTALL_DIR"

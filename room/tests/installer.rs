@@ -62,7 +62,8 @@ impl Release {
         fs::write(
             &binary,
             "#!/bin/sh\ncase \"$*\" in\n*doctor*) printf '{\\n  \"cow_supported\": %s\\n}\\n' \"${ROOM_TEST_COW:-null}\" ;;\n\
-             *) printf 'room 0.0.0\\n' ;;\nesac\n",
+             *) printf 'room 0.0.0\\n' ;;\nesac\n\
+             # Every room and simgit since 0.3 holds the string cleanup_token.\n",
         )
         .expect("create binary fixture");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
@@ -175,6 +176,7 @@ impl Release {
             "chmod",
             "mv",
             "mkdir",
+            "grep",
             "shasum",
             "sha256sum",
             "sh",
@@ -522,6 +524,42 @@ fn installer_says_when_it_checked_only_the_checksum() {
     assert!(
         said.contains("minisign not found; verified the checksum only"),
         "output: {said}"
+    );
+    assert!(release.install.join("room").exists());
+}
+
+/// Another program may be called `room` or `simgit`: the installer replaces
+/// either only when it is an earlier room or simgit, and changes nothing else.
+#[test]
+fn an_unrelated_room_or_simgit_is_never_replaced() {
+    let theirs = "#!/bin/sh\necho another tool\n";
+    for (name, other) in [("room", "simgit"), ("simgit", "room")] {
+        let release = Release::new();
+        fs::create_dir_all(&release.install).unwrap();
+        fs::write(release.install.join(name), theirs).unwrap();
+        let refused = release.install("v0.0.0");
+        assert!(!refused.status.success(), "{name} was replaced");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("is not room or simgit"),
+            "stderr: {}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(release.install.join(name)).unwrap(),
+            theirs
+        );
+        assert!(!release.install.join(other).exists());
+    }
+
+    let release = Release::new();
+    fs::create_dir_all(&release.install).unwrap();
+    let earlier = fs::read(release.payload().join("simgit")).unwrap();
+    fs::write(release.install.join("simgit"), earlier).unwrap();
+    let upgraded = release.install("v0.0.0");
+    assert!(
+        upgraded.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&upgraded.stderr)
     );
     assert!(release.install.join("room").exists());
 }
