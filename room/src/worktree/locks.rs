@@ -171,8 +171,9 @@ fn is_own_lock(contents: &str) -> bool {
         return false;
     };
     let rest = rest.strip_suffix('\n').unwrap_or(rest);
-    rest.strip_suffix(')')
-        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
+    rest.strip_suffix(')').is_some_and(|pid| {
+        pid.bytes().all(|byte| byte.is_ascii_digit()) && pid.parse::<i32>().is_ok_and(|pid| pid > 0)
+    })
 }
 
 /// The process id recorded in a lock file. Locks written before room
@@ -1336,6 +1337,10 @@ mod tests {
         assert!(!is_own_lock("reviewing on the laptop"));
         assert!(!is_own_lock("room: offline disk"));
         assert!(!is_own_lock("room: allocating (pid 1) for review"));
+        // Only a pid `lock_owner_pid` reads back, and never 0, the caller's group.
+        assert!(!is_own_lock("room: allocating (pid 0)"));
+        assert!(!is_own_lock("room: workspace in use (pid 99999999999)\n"));
+        assert!(!is_own_lock("room: workspace in use (pid +1)\n"));
     }
 
     #[test]
