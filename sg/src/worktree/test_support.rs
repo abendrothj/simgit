@@ -102,6 +102,12 @@ pub(crate) fn isolate_git_config() {
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         std::env::set_var("HOME", std::env::temp_dir().join("simgit-test-no-home"));
         std::env::remove_var("XDG_CONFIG_HOME");
+        // Where fuse-overlayfs is installed `Repo::add` mounts an overlay, and
+        // these tests delete worktrees by hand, which a live mount refuses.
+        // tests/overlay_integration.sh covers the overlay backend.
+        if super::overlay::supported() {
+            std::env::set_var("SIMGIT_POPULATE", "checkout");
+        }
     });
 }
 
