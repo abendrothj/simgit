@@ -4,29 +4,81 @@ use super::repo::{
     absolute_path, default_worktree_path, discover_repo, enclosing_working_tree, filesystem_name,
     lexical_normalize, nearest_existing_directory, resolved_path,
 };
-use super::{cow, emit, RepoContext};
+use super::{cow, Mode, RepoContext};
 use anyhow::{Context, Result};
-use serde_json::json;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// Report repository and platform capabilities without changing Git
-/// registrations or pruning caches.
-///
-/// Being outside a repository is an answer, not a failure: `doctor` is the
-/// command an agent runs to find out whether this directory is usable at all,
-/// so the repository-dependent facts are reported as `null` and the checks
-/// that only need the filesystem still run.
-pub fn doctor(json: bool) -> Result<()> {
-    let cwd = std::env::current_dir()?;
-    match discover_repo(&cwd) {
-        Ok(repo) => doctor_in_repository(&repo, json),
-        Err(_) => doctor_without_repository(&cwd, json),
-    }
+/// What `doctor` finds: simgit's version, what a directory's filesystem can
+/// do, and, inside a Git working tree, whether its repository is ready.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Doctor {
+    pub version: &'static str,
+    /// The filesystem probed, such as `apfs`, or `unknown`.
+    pub filesystem: String,
+    /// Whether it clones files; `None` when no probe could be written there.
+    pub cow_supported: Option<bool>,
+    /// `None` outside a Git working tree.
+    pub repository: Option<RepositoryReport>,
 }
 
-fn doctor_in_repository(repo: &RepoContext, json: bool) -> Result<()> {
+/// The repository part of `Doctor`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct RepositoryReport {
+    /// The working tree the directory is in.
+    pub top_level: PathBuf,
+    pub common_git_dir: PathBuf,
+    /// The main checkout, which owns the common git dir.
+    pub main_worktree: PathBuf,
+    pub is_main_worktree: bool,
+    /// The mode a new worktree would get; `None` when there is none to use.
+    pub populate_mode: Option<Mode>,
+    /// Why there is none, such as a `SIMGIT_POPULATE` this machine cannot honour.
+    pub populate_error: Option<String>,
+    pub default_worktree_root: PathBuf,
+    pub default_worktree_root_inside_repository: bool,
+    pub git_worktree_supported: bool,
+    pub stale_registrations: Vec<StaleRegistration>,
+    pub baseline_cache: BaselineCache,
+}
+
+/// A registration whose worktree Git would prune.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct StaleRegistration {
+    pub path: PathBuf,
+    /// Git's reason, in its words.
+    pub reason: String,
+}
+
+/// The cached baselines, one full tree per base commit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct BaselineCache {
+    pub root: PathBuf,
+    /// Each cached baseline's name, sorted.
+    pub retained: Vec<String>,
+    pub retained_bytes: u64,
+}
+
+/// Report repository and platform capabilities for `dir`, changing nothing.
+///
+/// Being outside a repository is an answer, not a failure: this is what an
+/// agent asks to find out whether a directory is usable at all, so the
+/// repository part is `None` and the checks that only need the filesystem
+/// still run.
+pub fn doctor(dir: &Path) -> crate::worktree::Result<Doctor> {
+    let report = match discover_repo(dir) {
+        Ok(repo) => doctor_in_repository(&repo),
+        Err(_) => doctor_without_repository(dir),
+    };
+    report.map_err(crate::worktree::Error::new)
+}
+
+fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
     let root = absolute_path(
         default_worktree_path(repo, "doctor-probe")?
             .parent()
@@ -40,131 +92,56 @@ fn doctor_in_repository(repo: &RepoContext, json: bool) -> Result<()> {
     // A forced `SIMGIT_POPULATE` this machine cannot honour is a finding to
     // report, not a reason for `doctor` to fail.
     let (populate_mode, populate_error) = match select_populate_mode(repo, &probe, false) {
-        Ok(mode) => (Some(mode.label()), None),
+        Ok(mode) => (Some(mode), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };
     let git_worktree = git_worktree_list(repo)?;
     let git_worktree_supported = git_worktree.status.success();
-    let stale = if git_worktree_supported {
+    let stale_registrations = if git_worktree_supported {
         stale_worktree_registrations(&git_worktree.stdout)
     } else {
         Vec::new()
     };
     let baselines = cow::baseline_inventory(&repo.common_git_dir)?;
-    let baseline_count = baselines.retained.len();
-    let repository = repo.top_level.display().to_string();
     let resolved_root = resolved_path(&root)?;
-    let root_inside_repository = resolved_root.starts_with(resolved_path(&repo.top_level)?)
+    let default_worktree_root_inside_repository = resolved_root
+        .starts_with(resolved_path(&repo.top_level)?)
         || resolved_root.starts_with(resolved_path(enclosing_working_tree(repo))?);
     let is_main_worktree = resolved_path(&repo.top_level)? == resolved_path(&repo.main_worktree)?;
-
-    if json {
-        emit(&json!({
-            "product": "simgit",
-            "version": env!("CARGO_PKG_VERSION"),
-            "identity": "simgit",
-            "repository": repository,
-            "repository_details": {
-                "top_level": repository,
-                "common_git_dir": repo.common_git_dir.display().to_string(),
-                "common_git_owner": repo.main_worktree.display().to_string(),
-                "is_main_worktree": is_main_worktree,
+    Ok(Doctor {
+        version: env!("CARGO_PKG_VERSION"),
+        filesystem,
+        cow_supported,
+        repository: Some(RepositoryReport {
+            top_level: repo.top_level.clone(),
+            common_git_dir: repo.common_git_dir.clone(),
+            main_worktree: repo.main_worktree.clone(),
+            is_main_worktree,
+            populate_mode,
+            populate_error,
+            default_worktree_root: root,
+            default_worktree_root_inside_repository,
+            git_worktree_supported,
+            stale_registrations,
+            baseline_cache: BaselineCache {
+                root: baselines.root,
+                retained: baselines.retained,
+                retained_bytes: baselines.retained_bytes,
             },
-            "filesystem": filesystem,
-            "cow_supported": cow_supported,
-            "populate_mode": populate_mode,
-            "populate_error": populate_error,
-            "default_worktree_root": root.display().to_string(),
-            "default_worktree_root_inside_repository": root_inside_repository,
-            "git_worktree_supported": git_worktree_supported,
-            "stale_worktree_registrations": stale,
-            "baseline_cache": {
-                "root": baselines.root.display().to_string(),
-                "retained": baselines.retained,
-                "retained_count": baseline_count,
-                "retained_bytes": baselines.retained_bytes,
-            },
-        }));
-    } else {
-        println!("simgit {}", env!("CARGO_PKG_VERSION"));
-        println!("repository: {}", repo.top_level.display());
-        println!("common git dir: {}", repo.common_git_dir.display());
-        println!("filesystem: {filesystem}");
-        println!("CoW: {}", cow_status(cow_supported));
-        match (populate_mode, &populate_error) {
-            (Some(mode), _) => println!("populate mode: {mode}"),
-            (None, reason) => println!(
-                "populate mode: unavailable ({})",
-                reason.as_deref().unwrap_or("unknown")
-            ),
-        }
-        println!(
-            "worktree root: {} ({})",
-            root.display(),
-            if root_inside_repository {
-                "unsafe: inside repository"
-            } else {
-                "safe"
-            }
-        );
-        println!(
-            "Git worktrees: {} ({} stale registration(s))",
-            if git_worktree_supported {
-                "supported"
-            } else {
-                "unavailable"
-            },
-            stale.len()
-        );
-        println!(
-            "baseline cache: {} retained ({:.1} MiB)",
-            baseline_count,
-            baselines.retained_bytes as f64 / (1024.0 * 1024.0)
-        );
-    }
-    Ok(())
+        }),
+    })
 }
 
-/// Report what can be known without a repository: simgit's identity and
-/// version, and what the current directory's filesystem can do. Everything
-/// derived from Git registrations, the worktree root or the baseline cache is
-/// `null`, since there is nothing to derive it from.
-fn doctor_without_repository(cwd: &Path, json: bool) -> Result<()> {
-    let probe = nearest_existing_directory(cwd)?;
-    let filesystem = filesystem_name(&probe);
-    let cow_supported = cow_supported_without_repository(&probe);
-
-    if json {
-        emit(&json!({
-            "product": "simgit",
-            "version": env!("CARGO_PKG_VERSION"),
-            "identity": "simgit",
-            "repository": null,
-            "repository_details": null,
-            "filesystem": filesystem,
-            "cow_supported": cow_supported,
-            "populate_mode": null,
-            "populate_error": null,
-            "default_worktree_root": null,
-            "default_worktree_root_inside_repository": null,
-            "git_worktree_supported": null,
-            "stale_worktree_registrations": [],
-            "baseline_cache": null,
-        }));
-    } else {
-        println!("simgit {}", env!("CARGO_PKG_VERSION"));
-        println!(
-            "repository: none ({} is not in a Git working tree)",
-            cwd.display()
-        );
-        println!("filesystem: {filesystem}");
-        println!("CoW: {}", cow_status(cow_supported));
-        println!(
-            "worktree root, populate mode, Git worktree support and baseline cache: \
-             run simgit doctor inside a repository"
-        );
-    }
-    Ok(())
+/// What can be known without a repository: simgit's version, and what the
+/// directory's filesystem can do.
+fn doctor_without_repository(dir: &Path) -> Result<Doctor> {
+    let probe = nearest_existing_directory(dir)?;
+    Ok(Doctor {
+        version: env!("CARGO_PKG_VERSION"),
+        filesystem: filesystem_name(&probe),
+        cow_supported: cow_supported_without_repository(&probe),
+        repository: None,
+    })
 }
 
 /// Probe filesystem cloning where there is no repository state directory to
@@ -185,14 +162,61 @@ fn cow_supported_without_repository(dir: &Path) -> Option<bool> {
     supported
 }
 
-/// How `doctor` words a copy-on-write verdict. "Unavailable" is a measured
-/// answer, so an unmeasurable one must not borrow it: reporting `filesystem:
-/// apfs, CoW: unavailable` because a probe could not be written contradicts
-/// itself.
-fn cow_status(supported: Option<bool>) -> &'static str {
-    match supported {
-        Some(true) => "supported",
-        Some(false) => "unavailable",
-        None => "unknown (cannot write a probe here)",
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::test_support::Fixture;
+    use crate::worktree::{AddOptions, Checkout, NewBranch, Repo};
+    use anyhow::Result;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn doctor_reports_the_repository_it_is_in() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let mut options = AddOptions::new(Checkout::New(NewBranch::Named("gone".into())));
+        options.path = Some(fixture.root.join("gone"));
+        let gone = repo.add(&options)?.path;
+        fs::remove_dir_all(&gone)?;
+
+        let report = doctor(&fixture.repo)?;
+        assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
+        let repository = report.repository.expect("inside a repository");
+        assert!(repository.is_main_worktree && repository.git_worktree_supported);
+        assert_eq!(repository.common_git_dir, repo.context().common_git_dir);
+        assert!(repository.populate_mode.is_some() && repository.populate_error.is_none());
+        let stale: Vec<_> = repository
+            .stale_registrations
+            .iter()
+            .map(|s| &s.path)
+            .collect();
+        assert_eq!(stale, [&gone]);
+        // Only copy-on-write keeps a baseline; a plain checkout has none.
+        let baselines = usize::from(repository.populate_mode != Some(Mode::GitCheckout));
+        assert_eq!(repository.baseline_cache.retained.len(), baselines);
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_outside_a_repository_reports_only_the_filesystem() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let outside = fixture.root.join("outside");
+        fs::create_dir(&outside)?;
+        let report = doctor(&outside)?;
+        assert!(report.repository.is_none());
+        assert!(report.cow_supported.is_some());
+
+        // Nothing measured is no verdict: an unwritable directory says
+        // something about permissions, not about the filesystem.
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o555))?;
+        let writable = fs::write(outside.join("probe"), "").is_ok();
+        let report = doctor(&outside);
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755))?;
+        if writable {
+            eprintln!("skipped: root ignores directory permissions");
+            return Ok(());
+        }
+        assert_eq!(report?.cow_supported, None);
+        Ok(())
     }
 }

@@ -1,13 +1,12 @@
 //! Reading Git's worktree registry: `list`, target lookup, markers.
 
-use super::locks::{lock_present, lock_state, RegistryLock};
+use super::doctor::StaleRegistration;
+use super::error::LockHolder;
+use super::locks::{holder_at, lock_present, worktree_lock_path, RegistryLock};
 use super::maintenance::registered_worktree;
-use super::repo::{
-    absolute_path, canonical_path, discover_repo, git_failure, git_output_at, git_output_common,
-};
-use super::{overlay, Mode, RepoContext, Target};
+use super::repo::{absolute_path, canonical_path, git_failure, git_output_at, git_output_common};
+use super::{overlay, Mode, Repo, RepoContext, Target};
 use anyhow::{Context, Result};
-use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -207,86 +206,109 @@ fn path_for_branch(entries: &[WorktreeEntry], branch: &str) -> Option<PathBuf> {
         .map(|entry| entry.path.clone())
 }
 
-pub(crate) fn worktree_description(
-    repo: &RepoContext,
-    admins: &HashMap<PathBuf, PathBuf>,
-    entry: &WorktreeEntry,
-) -> String {
-    let branch = entry.branch.as_deref().unwrap_or("(detached)");
-    let listed = listed(repo, admins, &entry.path);
-    let persistence = if listed.ephemeral {
-        "ephemeral"
-    } else {
-        "persistent"
-    };
-    let locked = if listed.locked { " locked" } else { "" };
-    // Mode is appended, not inserted: existing scripts read fields 1-3.
-    let mode = listed.mode.unwrap_or_else(|| "-".to_owned());
-    format!(
-        "{}\t{}\t{}{}\t{}",
-        branch.strip_prefix("refs/heads/").unwrap_or(branch),
-        entry.path.to_string_lossy().escape_debug(),
-        persistence,
-        locked,
-        mode
-    )
+/// A worktree of the repository, as `Repo::list` reports it.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Worktree {
+    /// As Git records it; the main checkout's is its working tree.
+    pub path: PathBuf,
+    /// The branch checked out; `None` when detached, and for a bare repository.
+    pub branch: Option<String>,
+    /// The commit checked out; `None` for a bare repository.
+    pub head: Option<String>,
+    /// The main checkout, always listed first.
+    pub main: bool,
+    pub bare: bool,
+    pub ephemeral: bool,
+    /// How simgit populated it; `None` for the main checkout and for
+    /// worktrees simgit did not create.
+    pub mode: Option<Mode>,
+    /// Time since it was last touched: its index's modification time, else
+    /// its directory's; `Duration::MAX` when neither can be read.
+    pub idle: Duration,
+    pub lock: Option<Lock>,
+    /// Git's reason to prune its registration, in Git's words (empty when it
+    /// gives none): `git worktree prune` would drop it.
+    pub prunable: Option<String>,
+    /// Its directory was deleted by hand; the registration remains.
+    pub gone: bool,
 }
 
-pub fn list(json_output: bool) -> Result<()> {
-    let repo = discover_repo(&std::env::current_dir()?)?;
-    if !json_output {
-        let entries = list_worktrees(&repo)?;
-        let admins = admin_dirs(&repo);
-        for entry in entries {
-            println!("{}", worktree_description(&repo, &admins, &entry));
-        }
-        return Ok(());
-    }
+/// A worktree's lock.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct Lock {
+    /// Who holds it; `None` when its file cannot be read.
+    pub holder: Option<LockHolder>,
+    /// Its reason as Git reports it; `None` when it has none, or Git does not
+    /// see the lock (the main checkout's, or one it cannot read).
+    pub reason: Option<String>,
+}
 
-    let output = git_worktree_list(&repo)?;
-    if !output.status.success() {
-        return Err(git_failure("git worktree list --porcelain", &output));
+impl Repo {
+    /// Every worktree of the repository, the main checkout first.
+    pub fn list(&self) -> crate::worktree::Result<Vec<Worktree>> {
+        list_in(self.context()).map_err(crate::worktree::Error::new)
     }
-    let mut entries: Vec<serde_json::Value> = Vec::new();
-    let mut current = serde_json::Map::new();
-    for line in String::from_utf8_lossy(&output.stdout).split('\0') {
-        if line.is_empty() {
-            if !current.is_empty() {
-                entries.push(serde_json::Value::Object(std::mem::take(&mut current)));
-            }
-            continue;
-        }
-        let (key, value) = line.split_once(' ').unwrap_or((line, "true"));
-        let value = if value == "true" {
-            json!(true)
-        } else {
-            json!(value)
-        };
-        current.insert(key.to_owned(), value);
+}
+
+/// `Repo::list`, for callers inside the crate.
+pub(crate) fn list_in(repo: &RepoContext) -> Result<Vec<Worktree>> {
+    let records = list_records(repo)?;
+    // Every registration's admin dir in one read, so listing spawns no `git`
+    // per worktree.
+    let admins = admin_dirs(repo);
+    Ok(records
+        .into_iter()
+        .map(|record| worktree_of(repo, &admins, record))
+        .collect())
+}
+
+fn worktree_of(repo: &RepoContext, admins: &HashMap<PathBuf, PathBuf>, record: Record) -> Worktree {
+    let Record {
+        entry,
+        bare,
+        locked,
+        prunable,
+    } = record;
+    let path = entry.path;
+    let admin = admins
+        .get(&canonical_path(&path))
+        .cloned()
+        .or_else(|| overlay::admin_dir(repo, &path));
+    // The main worktree has no admin dir; only `run`'s lock can be there.
+    let lock_file = match &admin {
+        Some(admin) => Some(admin.join("locked")),
+        None => worktree_lock_path(repo, &path).ok(),
+    };
+    let lock = lock_file
+        .filter(|file| lock_present(file))
+        .map(|file| Lock {
+            holder: holder_at(repo, &file).ok().flatten(),
+            reason: locked.filter(|reason| !reason.is_empty()),
+        });
+    let overlay = admin.as_deref().and_then(overlay::read_state);
+    let mode = match (&admin, &overlay) {
+        (Some(_), Some(_)) => Some(Mode::Overlay),
+        (Some(admin), None) => fs::read_to_string(admin.join("simgit-mode"))
+            .ok()
+            .and_then(|recorded| Mode::from_label(recorded.trim())),
+        (None, _) => None,
+    };
+    Worktree {
+        branch: entry.branch.map(|branch| short_branch(&branch).to_owned()),
+        head: entry.head,
+        main: entry.is_main,
+        bare,
+        ephemeral: admin_is_ephemeral(admin.as_deref()),
+        mode,
+        idle: worktree_idle(admin.as_deref(), &path),
+        lock,
+        prunable,
+        // `registration_gone`, without searching the registrations again.
+        gone: matches!(path.try_exists(), Ok(false)) && overlay.is_none(),
+        path,
     }
-    if !current.is_empty() {
-        entries.push(serde_json::Value::Object(current));
-    }
-    if let Some(main) = entries.first_mut() {
-        main["worktree"] = json!(repo.main_worktree.display().to_string());
-    }
-    let admins = admin_dirs(&repo);
-    for entry in &mut entries {
-        if let Some(path) = entry
-            .get("worktree")
-            .and_then(|value| value.as_str())
-            .map(PathBuf::from)
-        {
-            let listed = listed(&repo, &admins, &path);
-            entry["ephemeral"] = json!(listed.ephemeral);
-            entry["mode"] = json!(listed.mode);
-            if entry.get("locked").is_none() && listed.locked {
-                entry["locked"] = json!("simgit: workspace in use");
-            }
-        }
-    }
-    println!("{}", serde_json::to_string_pretty(&entries)?);
-    Ok(())
 }
 
 /// A linked worktree as reported by `git worktree list --porcelain`.
@@ -304,56 +326,81 @@ pub(super) fn git_worktree_list(repo: &RepoContext) -> Result<Output> {
 }
 
 pub(crate) fn list_worktrees(repo: &RepoContext) -> Result<Vec<WorktreeEntry>> {
+    Ok(list_records(repo)?
+        .into_iter()
+        .map(|record| record.entry)
+        .collect())
+}
+
+/// One record of `git worktree list --porcelain -z`: the entry, and the
+/// fields only `list` reports.
+struct Record {
+    entry: WorktreeEntry,
+    bare: bool,
+    /// Git's lock reason, empty when it gives none.
+    locked: Option<String>,
+    /// Git's reason to prune, empty when it gives none.
+    prunable: Option<String>,
+}
+
+fn list_records(repo: &RepoContext) -> Result<Vec<Record>> {
     let output = git_worktree_list(repo)?;
     if !output.status.success() {
         return Err(git_failure("git worktree list --porcelain", &output));
     }
-    let mut entries = parse_worktree_list(&output.stdout);
+    let mut records = parse_worktree_list(&output.stdout);
     // Git names a submodule's git dir here; the main-checkout guards need its checkout.
-    if let Some(main) = entries.first_mut() {
-        main.path = repo.main_worktree.clone();
+    if let Some(main) = records.first_mut() {
+        main.entry.path = repo.main_worktree.clone();
     }
-    Ok(entries)
+    Ok(records)
 }
 
-/// Parse `git worktree list --porcelain -z`; the first entry is the main one.
-fn parse_worktree_list(stdout: &[u8]) -> Vec<WorktreeEntry> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut entries = Vec::new();
-    let mut path: Option<PathBuf> = None;
-    let mut head: Option<String> = None;
-    let mut branch: Option<String> = None;
-    for line in text.split('\0') {
-        if line.is_empty() {
-            if let Some(path) = path.take() {
-                let is_main = entries.is_empty();
-                entries.push(WorktreeEntry {
-                    path,
-                    head: head.take(),
-                    branch: branch.take(),
-                    is_main,
-                });
-            }
-            head = None;
-            branch = None;
-        } else if let Some(rest) = line.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(rest));
-        } else if let Some(rest) = line.strip_prefix("HEAD ") {
-            head = Some(rest.to_owned());
-        } else if let Some(rest) = line.strip_prefix("branch ") {
-            branch = Some(rest.to_owned());
+/// Parse `git worktree list --porcelain -z`; the first record is the main one.
+fn parse_worktree_list(stdout: &[u8]) -> Vec<Record> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut records = Vec::new();
+    let mut current: Option<Record> = None;
+    for line in stdout.split(|&byte| byte == 0) {
+        let (key, raw) = match line.iter().position(|&byte| byte == b' ') {
+            Some(space) => (&line[..space], &line[space + 1..]),
+            None => (line, &b""[..]),
+        };
+        let key = String::from_utf8_lossy(key);
+        // Paths stay as Git wrote them: a lossy decode could make two one.
+        let value = String::from_utf8_lossy(raw);
+        if key.is_empty() || key == "worktree" {
+            records.extend(current.take());
+        }
+        if key == "worktree" {
+            let entry = WorktreeEntry {
+                path: PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
+                head: None,
+                branch: None,
+                is_main: records.is_empty(),
+            };
+            current = Some(Record {
+                entry,
+                bare: false,
+                locked: None,
+                prunable: None,
+            });
+            continue;
+        }
+        let Some(record) = current.as_mut() else {
+            continue;
+        };
+        match key.as_ref() {
+            "HEAD" => record.entry.head = Some(value.into_owned()),
+            "branch" => record.entry.branch = Some(value.into_owned()),
+            "bare" => record.bare = true,
+            "locked" => record.locked = Some(value.into_owned()),
+            "prunable" => record.prunable = Some(value.into_owned()),
+            _ => {}
         }
     }
-    if let Some(path) = path.take() {
-        let is_main = entries.is_empty();
-        entries.push(WorktreeEntry {
-            path,
-            head,
-            branch,
-            is_main,
-        });
-    }
-    entries
+    records.extend(current);
+    records
 }
 
 pub(crate) fn worktree_admin_dir(worktree: &Path) -> Result<PathBuf> {
@@ -392,43 +439,6 @@ pub(crate) fn admin_dirs(repo: &RepoContext) -> HashMap<PathBuf, PathBuf> {
     admins
 }
 
-/// What `list` reports about a worktree beyond Git's own fields.
-struct Listed {
-    ephemeral: bool,
-    /// The recorded populate mode, or `None` for the main worktree and any
-    /// worktree simgit did not create.
-    mode: Option<String>,
-    locked: bool,
-}
-
-fn listed(repo: &RepoContext, admins: &HashMap<PathBuf, PathBuf>, worktree: &Path) -> Listed {
-    let admin = admins
-        .get(&canonical_path(worktree))
-        .cloned()
-        .or_else(|| overlay::admin_dir(repo, worktree));
-    let Some(admin) = admin else {
-        // The main worktree has no admin dir; only `run`'s lock can be there.
-        return Listed {
-            ephemeral: false,
-            mode: None,
-            locked: lock_state(repo, worktree) == Some(true),
-        };
-    };
-    let mode = if overlay::read_state(&admin).is_some() {
-        Some(Mode::Overlay.label().to_owned())
-    } else {
-        fs::read_to_string(admin.join("simgit-mode"))
-            .ok()
-            .map(|recorded| recorded.trim().to_owned())
-            .filter(|recorded| !recorded.is_empty())
-    };
-    Listed {
-        ephemeral: admin.join("simgit-ephemeral").is_file(),
-        mode,
-        locked: lock_present(&admin.join("locked")),
-    }
-}
-
 /// Whether the worktree whose admin dir is `admin` is marked ephemeral; one
 /// with no admin dir is not.
 pub(super) fn admin_is_ephemeral(admin: Option<&Path>) -> bool {
@@ -457,25 +467,17 @@ pub(super) fn worktree_idle(admin: Option<&Path>, worktree: &Path) -> Duration {
     }
 }
 
-pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<serde_json::Value> {
-    let text = String::from_utf8_lossy(output);
-    let mut stale = Vec::new();
-    let mut path: Option<&str> = None;
-    let mut reason: Option<&str> = None;
-    for field in text.split('\0') {
-        if let Some(next) = field.strip_prefix("worktree ") {
-            if let (Some(path), Some(reason)) = (path.take(), reason.take()) {
-                stale.push(json!({ "worktree": path, "reason": reason }));
-            }
-            path = Some(next);
-        } else if let Some(next) = field.strip_prefix("prunable ") {
-            reason = Some(next);
-        }
-    }
-    if let (Some(path), Some(reason)) = (path, reason) {
-        stale.push(json!({ "worktree": path, "reason": reason }));
-    }
-    stale
+pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<StaleRegistration> {
+    parse_worktree_list(output)
+        .into_iter()
+        .filter_map(|record| {
+            let reason = record.prunable?;
+            Some(StaleRegistration {
+                path: record.entry.path,
+                reason,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn worktree_dirty(worktree: &Path) -> Result<bool> {
@@ -515,6 +517,90 @@ mod tests {
         std::os::unix::fs::symlink(&inside, &link)?;
         assert!(worktree_dirty(&link).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn list_reports_each_worktree_as_it_is() -> Result<()> {
+        use crate::worktree::test_support::git;
+        use crate::worktree::{AddOptions, Checkout, NewBranch, Repo};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let add = |checkout, name: &str, ephemeral| -> Result<PathBuf> {
+            let mut options = AddOptions::new(checkout);
+            options.path = Some(fixture.root.join(name));
+            options.ephemeral = ephemeral;
+            Ok(repo.add(&options)?.path)
+        };
+        let named = |name: &str| Checkout::New(NewBranch::Named(name.into()));
+        let ephemeral = add(named("eph"), "eph", true)?;
+        let detached = add(Checkout::Detached, "detached", false)?;
+        let why = add(named("why"), "why", false)?;
+        let quoted = why.to_str().expect("UTF-8 path");
+        git(
+            &fixture.repo,
+            ["worktree", "lock", "--reason", "busy here", quoted],
+        )?;
+        let stranded = add(named("stranded"), "stranded", false)?;
+        let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn()?;
+        let dead_pid = child.id() as i32;
+        child.wait()?;
+        let text = format!("simgit: workspace in use (pid {dead_pid})");
+        let admin = fixture.repo.join(".git/worktrees/stranded");
+        fs::write(admin.join("locked"), format!("{text}\n"))?;
+        let gone = add(named("gone"), "gone", false)?;
+        fs::remove_dir_all(&gone)?;
+
+        let listed = repo.list()?;
+        let find = |path: &Path| {
+            let path = canonical_path(path);
+            listed
+                .iter()
+                .find(|worktree| canonical_path(&worktree.path) == path)
+                .expect("listed")
+        };
+        let main = &listed[0];
+        assert!(main.main && !main.bare && !main.ephemeral && !main.gone);
+        assert_eq!((main.mode, &main.lock), (None, &None));
+        assert_eq!(listed.iter().filter(|worktree| worktree.main).count(), 1);
+
+        let worktree = find(&ephemeral);
+        assert!(worktree.ephemeral && worktree.mode.is_some());
+        assert_eq!(worktree.branch.as_deref(), Some("eph"));
+        assert!(worktree.idle < Duration::from_secs(600));
+        assert_eq!((&worktree.lock, &worktree.prunable), (&None, &None));
+
+        let worktree = find(&detached);
+        assert_eq!(worktree.branch, None);
+        assert!(worktree.head.is_some() && !worktree.ephemeral);
+
+        let lock = find(&why).lock.clone().expect("locked");
+        assert_eq!(lock.reason.as_deref(), Some("busy here"));
+        let reason = Some("busy here".to_owned());
+        assert_eq!(lock.holder, Some(LockHolder::Git { reason }));
+
+        let lock = find(&stranded).lock.clone().expect("locked");
+        assert_eq!(lock.reason.as_deref(), Some(text.as_str()));
+        let pid = Some(dead_pid);
+        let alive = false;
+        assert_eq!(lock.holder, Some(LockHolder::Simgit { pid, alive }));
+
+        let worktree = find(&gone);
+        assert!(worktree.gone && worktree.prunable.is_some());
+        Ok(())
+    }
+
+    /// Git registers paths as bytes: a lossy decode turns byte 0xff into the
+    /// replacement character, so two worktrees would come back as one path.
+    #[test]
+    fn worktree_paths_keep_bytes_that_are_not_utf8() {
+        let listing = b"worktree /main\0HEAD 1\0\0worktree /a\xff\0HEAD 2\0\0\
+                        worktree /a\xef\xbf\xbd\0HEAD 3\0\0";
+        let paths: Vec<_> = parse_worktree_list(listing)
+            .into_iter()
+            .map(|record| record.entry.path)
+            .collect();
+        assert_eq!(paths.len(), 3);
+        assert_ne!(paths[1], paths[2]);
     }
 
     #[test]

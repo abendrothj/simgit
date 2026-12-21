@@ -97,6 +97,8 @@ pub(crate) enum Step {
     Reattach,
     /// Handing out an existing worktree to work in.
     Reuse,
+    /// Clearing a lock simgit left behind.
+    Unlock,
 }
 
 /// Who holds a worktree's lock.
@@ -422,6 +424,8 @@ pub(crate) enum Problem {
         context: String,
         cause: anyhow::Error,
     },
+    /// The lock on `path` changed between reading and clearing it.
+    Relocked { path: PathBuf },
 }
 
 impl fmt::Display for Problem {
@@ -468,6 +472,12 @@ impl fmt::Display for Problem {
             Problem::StillLocked { context, .. } => write!(
                 f,
                 "{context}the worktree is still locked; release its lock to remove it"
+            ),
+            Problem::Relocked { path } => write!(
+                f,
+                "{} was locked again while it was being unlocked; unlock it again to see \
+                 what holds it",
+                path.display()
             ),
         }
     }
@@ -551,6 +561,9 @@ mod tests {
             Problem::BranchKept {
                 branch: "agent/x".to_owned(),
                 cause: anyhow::anyhow!("failed"),
+            },
+            Problem::Relocked {
+                path: PathBuf::from("/wt"),
             },
         ];
         for problem in problems {

@@ -3,7 +3,6 @@
 
 use crate::worktree::{
     AddOptions, BranchDeletion, Checkout, NewBranch, RemoveOptions, WorktreeGc, WorktreePrune,
-    WorktreeUnlock,
 };
 use clap::Args;
 use std::path::{Path, PathBuf};
@@ -123,14 +122,6 @@ pub struct UnlockArgs {
     /// Worktree path or branch name. Defaults to the worktree containing the
     /// current directory.
     pub target: Option<String>,
-}
-
-impl From<UnlockArgs> for WorktreeUnlock {
-    fn from(args: UnlockArgs) -> Self {
-        Self {
-            target: args.target,
-        }
-    }
 }
 
 #[derive(Args)]

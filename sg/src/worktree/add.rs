@@ -463,7 +463,7 @@ pub(crate) fn release_allocation_lock(repo: &RepoContext, target: &Path) -> Resu
         match read_lock(repo, &path)? {
             None => Ok(()),
             Some(read) if read.contents.trim_end() == allocation_lock_reason() => {
-                remove_read_lock(repo, &path, &read, &target.display().to_string())
+                remove_read_lock(repo, &path, &read, target)
             }
             // Cleared by hand and locked again since: that lock is not ours.
             Some(_) => bail!("{} is now locked by something else", target.display()),

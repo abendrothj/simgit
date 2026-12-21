@@ -23,12 +23,12 @@ pub(crate) mod repo;
 pub(crate) mod test_support;
 
 pub use add::{AddOptions, Added, Checkout, NewBranch, Warning};
-pub use doctor::doctor;
+pub use doctor::{doctor, BaselineCache, Doctor, RepositoryReport, StaleRegistration};
 pub(crate) use error::Step;
 pub use error::{Claim, Error, LockHolder, Refusal, Result};
-pub use locks::{unlock, WorktreeUnlock};
+pub use locks::Unlocked;
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
-pub use registry::list;
+pub use registry::{Lock, Worktree};
 pub use remove::{BranchDeletion, BranchOrigin, Kept, Outcome, RemoveOptions, Removed, Target};
 
 /// What `run` and the hook ask for: the branch's worktree, reused or created
@@ -117,6 +117,13 @@ impl Mode {
             Self::Overlay => "overlay",
             Self::GitCheckout => "git-checkout",
         }
+    }
+
+    /// The mode a `label` names, `None` for one this version does not know.
+    pub(crate) fn from_label(label: &str) -> Option<Mode> {
+        [Self::CowClone, Self::Overlay, Self::GitCheckout]
+            .into_iter()
+            .find(|mode| mode.label() == label)
     }
 }
 
