@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::process::{Command, Stdio};
 
-pub(crate) const RELEASES_URL: &str = "https://github.com/abendrothj/simgit/releases";
+pub(crate) const RELEASES_URL: &str = "https://github.com/abendrothj/room/releases";
 
 /// The key `release.yml` signs every `SHA256SUMS` with. Changing it strands
 /// every install that trusts only this one; see CONTRIBUTING.md, "Releasing".
@@ -67,11 +67,11 @@ pub(crate) fn tag_from_redirect(url: &str) -> Option<Version> {
 /// The release archive for the platform this binary was built for.
 pub(crate) fn asset_name() -> Result<&'static str> {
     Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "sg-aarch64-apple-darwin.tar.gz",
-        ("macos", "x86_64") => "sg-x86_64-apple-darwin.tar.gz",
-        ("linux", "aarch64") => "sg-aarch64-unknown-linux-gnu.tar.gz",
-        ("linux", "x86_64") => "sg-x86_64-unknown-linux-gnu.tar.gz",
-        (os, arch) => bail!("no simgit release is built for {arch} {os}"),
+        ("macos", "aarch64") => "room-aarch64-apple-darwin.tar.gz",
+        ("macos", "x86_64") => "room-x86_64-apple-darwin.tar.gz",
+        ("linux", "aarch64") => "room-aarch64-unknown-linux-gnu.tar.gz",
+        ("linux", "x86_64") => "room-x86_64-unknown-linux-gnu.tar.gz",
+        (os, arch) => bail!("no room release is built for {arch} {os}"),
     })
 }
 
@@ -156,11 +156,11 @@ pub(crate) fn curl() -> Command {
 /// installs from, so it never hears of one that command cannot install yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Feed {
-    /// GitHub's `releases/latest` redirect, which `simgit update` installs from.
+    /// GitHub's `releases/latest` redirect, which `room update` installs from.
     GitHub,
-    /// The tap's formula, which `brew upgrade simgit` installs from.
+    /// The tap's formula, which `brew upgrade room` installs from.
     Homebrew,
-    /// crates.io's index, which `cargo install simgit-cli` installs from.
+    /// crates.io's index, which `cargo install roomtree` installs from.
     Crates,
 }
 
@@ -169,10 +169,10 @@ impl Feed {
         match self {
             Feed::GitHub => format!("{RELEASES_URL}/latest"),
             Feed::Homebrew => {
-                "https://raw.githubusercontent.com/abendrothj/homebrew-tap/main/Formula/simgit.rb"
+                "https://raw.githubusercontent.com/abendrothj/homebrew-tap/main/Formula/room.rb"
                     .to_owned()
             }
-            Feed::Crates => "https://index.crates.io/si/mg/simgit-cli".to_owned(),
+            Feed::Crates => "https://index.crates.io/ro/om/roomtree".to_owned(),
         }
     }
 
@@ -185,7 +185,7 @@ impl Feed {
         }
     }
 
-    /// The notice's cache file for this feed, in simgit's cache directory.
+    /// The notice's cache file for this feed, in room's cache directory.
     pub(crate) fn cache_name(self) -> &'static str {
         match self {
             Feed::GitHub => "latest",
@@ -223,20 +223,20 @@ pub(crate) fn latest_from(feed: Feed) -> Result<Version> {
         .output();
     let output = match output {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            bail!("simgit update needs curl, which is not on PATH")
+            bail!("room update needs curl, which is not on PATH")
         }
         result => result.context("run curl")?,
     };
     if !output.status.success() {
         bail!(
-            "could not find the latest simgit release: {}",
+            "could not find the latest room release: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     let answer = String::from_utf8_lossy(&output.stdout);
     feed.parse(&answer).with_context(|| {
         let shown: String = answer.chars().take(80).collect();
-        format!("could not find the latest simgit release: unexpected answer {shown:?}")
+        format!("could not find the latest room release: unexpected answer {shown:?}")
     })
 }
 
@@ -270,13 +270,13 @@ mod tests {
     #[test]
     fn tag_from_redirect_accepts_only_this_repositorys_tags() {
         assert_eq!(
-            tag_from_redirect("https://github.com/abendrothj/simgit/releases/tag/v0.6.0\n"),
+            tag_from_redirect("https://github.com/abendrothj/room/releases/tag/v0.6.0\n"),
             Version::parse("0.6.0")
         );
         for url in [
-            "https://github.com/someone/simgit/releases/tag/v0.6.0",
-            "https://github.com/abendrothj/simgit/releases/tag/v0.6.0-rc1",
-            "https://github.com/abendrothj/simgit/releases/tag/",
+            "https://github.com/someone/room/releases/tag/v0.6.0",
+            "https://github.com/abendrothj/room/releases/tag/v0.6.0-rc1",
+            "https://github.com/abendrothj/room/releases/tag/",
             "<html>",
             "",
         ] {
@@ -287,42 +287,44 @@ mod tests {
     #[test]
     fn checksum_for_is_strict() {
         let digest = "a".repeat(64);
-        let manifest = format!("{digest}  sg-x.tar.gz\n{}  sg-y.tar.gz\n", "b".repeat(64));
-        assert_eq!(checksum_for(&manifest, "sg-x.tar.gz").unwrap(), digest);
-        assert!(checksum_for(&manifest, "sg-z.tar.gz").is_err());
-        let duplicate = format!("{digest}  sg-x.tar.gz\n{digest}  sg-x.tar.gz\n");
-        assert!(checksum_for(&duplicate, "sg-x.tar.gz").is_err());
-        assert!(checksum_for("abc  sg-x.tar.gz\n", "sg-x.tar.gz").is_err());
-        assert!(checksum_for(&format!("{digest} sg-x.tar.gz\n"), "sg-x.tar.gz").is_err());
-        let not_hex = format!("{}  sg-x.tar.gz\n", "g".repeat(64));
-        assert!(checksum_for(&not_hex, "sg-x.tar.gz").is_err());
+        let manifest = format!(
+            "{digest}  room-x.tar.gz\n{}  room-y.tar.gz\n",
+            "b".repeat(64)
+        );
+        assert_eq!(checksum_for(&manifest, "room-x.tar.gz").unwrap(), digest);
+        assert!(checksum_for(&manifest, "room-z.tar.gz").is_err());
+        let duplicate = format!("{digest}  room-x.tar.gz\n{digest}  room-x.tar.gz\n");
+        assert!(checksum_for(&duplicate, "room-x.tar.gz").is_err());
+        assert!(checksum_for("abc  room-x.tar.gz\n", "room-x.tar.gz").is_err());
+        assert!(checksum_for(&format!("{digest} room-x.tar.gz\n"), "room-x.tar.gz").is_err());
+        let not_hex = format!("{}  room-x.tar.gz\n", "g".repeat(64));
+        assert!(checksum_for(&not_hex, "room-x.tar.gz").is_err());
     }
 
     #[test]
     fn verify_manifest_accepts_a_signed_manifest_and_rejects_a_changed_one() {
         let keys = keypair();
-        let signature = sign(&keys, b"a  sg-x\n");
-        assert!(verify_manifest(b"a  sg-x\n", &signature, &public_text(&keys)).is_ok());
-        assert!(verify_manifest(b"b  sg-x\n", &signature, &public_text(&keys)).is_err());
-        assert!(verify_manifest(b"a  sg-x\n", &signature, &public_text(&keypair())).is_err());
+        let signature = sign(&keys, b"a  room-x\n");
+        assert!(verify_manifest(b"a  room-x\n", &signature, &public_text(&keys)).is_ok());
+        assert!(verify_manifest(b"b  room-x\n", &signature, &public_text(&keys)).is_err());
+        assert!(verify_manifest(b"a  room-x\n", &signature, &public_text(&keypair())).is_err());
     }
 
     #[test]
     fn embedded_public_key_is_the_release_key() {
         assert!(RELEASE_PUBLIC_KEY.contains("AF15B6F86449E8D3"));
         let keys = keypair();
-        let signature = sign(&keys, b"a  sg-x\n");
-        assert!(verify_manifest(b"a  sg-x\n", &signature, RELEASE_PUBLIC_KEY).is_err());
+        let signature = sign(&keys, b"a  room-x\n");
+        assert!(verify_manifest(b"a  room-x\n", &signature, RELEASE_PUBLIC_KEY).is_err());
     }
 
     #[test]
     fn formula_version_reads_the_version_line() {
-        let formula =
-            "class Simgit < Formula\n  desc \"simgit\"\n  version \"0.6.0\"\n  url \"x\"\n";
+        let formula = "class Room < Formula\n  desc \"room\"\n  version \"0.6.0\"\n  url \"x\"\n";
         assert_eq!(Feed::Homebrew.parse(formula), Version::parse("0.6.0"));
         for text in [
             "",
-            "class Simgit < Formula\n  version \"0.6",
+            "class Room < Formula\n  version \"0.6",
             "  version \"0.6.0-rc1\"\n",
             "<html>404</html>",
         ] {
@@ -333,15 +335,15 @@ mod tests {
     #[test]
     fn crates_index_skips_yanked_and_pre_releases() {
         let index = concat!(
-            r#"{"name":"simgit-cli","vers":"0.4.0","yanked":false}"#,
+            r#"{"name":"roomtree","vers":"0.4.0","yanked":false}"#,
             "\n",
-            r#"{"name":"simgit-cli","vers":"0.6.0","yanked":true}"#,
+            r#"{"name":"roomtree","vers":"0.6.0","yanked":true}"#,
             "\n",
-            r#"{"name":"simgit-cli","vers":"0.7.0-rc1","yanked":false}"#,
+            r#"{"name":"roomtree","vers":"0.7.0-rc1","yanked":false}"#,
             "\n",
-            r#"{"name":"simgit-cli","vers":"0.5.0","yanked":false}"#,
+            r#"{"name":"roomtree","vers":"0.5.0","yanked":false}"#,
             "\n",
-            r#"{"name":"simgit-cli","vers":"0.5"#,
+            r#"{"name":"roomtree","vers":"0.5"#,
         );
         assert_eq!(Feed::Crates.parse(index), Version::parse("0.5.0"));
         assert_eq!(Feed::Crates.parse(""), None);
@@ -351,7 +353,7 @@ mod tests {
     fn crates_feed_follows_the_index_path_rule() {
         // crates.io files a name of four or more characters under its first
         // two characters, then its next two.
-        let name = "simgit-cli";
+        let name = env!("CARGO_PKG_NAME");
         assert_eq!(
             Feed::Crates.url(),
             format!(
@@ -365,7 +367,7 @@ mod tests {
     #[test]
     fn github_feed_reads_the_latest_release_redirect() {
         assert_eq!(
-            Feed::GitHub.parse("https://github.com/abendrothj/simgit/releases/tag/v0.6.0"),
+            Feed::GitHub.parse("https://github.com/abendrothj/room/releases/tag/v0.6.0"),
             Version::parse("0.6.0")
         );
         assert_eq!(Feed::GitHub.parse(""), None);

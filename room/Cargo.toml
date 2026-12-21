@@ -1,12 +1,12 @@
 [package]
-name        = "room"
+name        = "roomtree"
 description = "room — disk-efficient copy-on-write Git worktrees for running many agents at once"
 version.workspace     = true
 edition.workspace     = true
 rust-version.workspace = true
 license.workspace     = true
 repository.workspace  = true
-homepage    = "https://github.com/abendrothj/simgit"
+homepage    = "https://github.com/abendrothj/room"
 readme      = "../README.md"
 keywords    = ["git", "worktree", "copy-on-write", "agents", "cli"]
 categories  = ["command-line-utilities", "development-tools"]
@@ -28,7 +28,7 @@ path = "src/bin/simgit.rs"
 required-features = ["cli"]
 
 [features]
-# The command-line layer and the binaries. A program linking simgit as a
+# The command-line layer and the binaries. A program linking room as a
 # library turns it off: `default-features = false`.
 default = ["cli"]
 cli = ["dep:clap", "dep:minisign-verify"]
@@ -43,12 +43,12 @@ minisign-verify = { workspace = true, optional = true }
 sha2.workspace        = true
 
 [dev-dependencies]
-# Signs test releases for `simgit update`.
+# Signs test releases for `room update`.
 minisign = "0.10"
 
-# cargo-binstall: fetch the prebuilt `simgit` and `sg` binaries from GitHub
-# Releases. Archives are named sg-<target>.tar.gz and contain both binaries.
+# cargo-binstall: fetch the prebuilt `room` and `simgit` binaries from GitHub
+# Releases. Archives are named room-<target>.tar.gz and contain both binaries.
 [package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/sg-{ target }{ archive-suffix }"
-bin-dir = "sg-{ target }/{ bin }{ binary-ext }"
+pkg-url = "{ repo }/releases/download/v{ version }/room-{ target }{ archive-suffix }"
+bin-dir = "room-{ target }/{ bin }{ binary-ext }"
 pkg-fmt = "tgz"

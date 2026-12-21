@@ -1,4 +1,4 @@
-//! `simgit update` and the update notice.
+//! `room update` and the update notice.
 
 pub(crate) mod notice;
 pub(crate) mod release;
@@ -57,9 +57,9 @@ impl InstallMethod {
     /// The command that updates an install of this kind.
     pub(crate) fn command(self) -> &'static str {
         match self {
-            InstallMethod::SelfManaged => "simgit update",
-            InstallMethod::Homebrew => "brew upgrade simgit",
-            InstallMethod::Cargo | InstallMethod::Source => "cargo install simgit-cli --locked",
+            InstallMethod::SelfManaged => "room update",
+            InstallMethod::Homebrew => "brew upgrade room",
+            InstallMethod::Cargo | InstallMethod::Source => "cargo install roomtree --locked",
         }
     }
 }
@@ -71,7 +71,7 @@ pub(crate) fn install_method(exe: &Path, cargo_home: &Path, release_build: bool)
     let components: Vec<_> = exe.components().map(|part| part.as_os_str()).collect();
     if components
         .windows(2)
-        .any(|pair| pair[0] == "Cellar" && pair[1] == "simgit")
+        .any(|pair| pair[0] == "Cellar" && pair[1] == "room")
     {
         return InstallMethod::Homebrew;
     }
@@ -106,7 +106,7 @@ pub fn update(args: Update, json: bool) -> Result<()> {
             _ => "a source build",
         };
         bail!(
-            "simgit was installed by {owner}; update it with: {}",
+            "room was installed by {owner}; update it with: {}",
             method.command()
         );
     }
@@ -123,7 +123,7 @@ pub fn update(args: Update, json: bool) -> Result<()> {
                 "command": method.command(),
             }));
         } else {
-            println!("simgit {current}; latest {latest}");
+            println!("room {current}; latest {latest}");
             if available {
                 println!("update with: {}", method.command());
             }
@@ -134,7 +134,7 @@ pub fn update(args: Update, json: bool) -> Result<()> {
         if json {
             emit(&json!({ "updated": false, "current": current.to_string() }));
         } else {
-            println!("simgit is up to date ({current})");
+            println!("room is up to date ({current})");
         }
         return Ok(());
     }
@@ -147,7 +147,7 @@ pub fn update(args: Update, json: bool) -> Result<()> {
             "path": dir.display().to_string(),
         }));
     } else {
-        println!("updated simgit {current} -> {latest} in {}", dir.display());
+        println!("updated room {current} -> {latest} in {}", dir.display());
     }
     Ok(())
 }
@@ -168,20 +168,16 @@ impl Drop for Staging {
 fn install(latest: Version) -> Result<PathBuf> {
     let exe = std::env::current_exe()
         .and_then(|exe| exe.canonicalize())
-        .context("find the running simgit")?;
+        .context("find the running room")?;
     let dir = exe
         .parent()
-        .context("the running simgit has no directory")?
+        .context("the running room has no directory")?
         .to_path_buf();
     // Staged next to the binaries, so the final renames stay on one
     // filesystem and are atomic.
-    let staging = Staging(dir.join(format!(".simgit-update-{}", Uuid::new_v4())));
-    fs::create_dir(&staging.0).with_context(|| {
-        format!(
-            "cannot write to {}, where simgit is installed",
-            dir.display()
-        )
-    })?;
+    let staging = Staging(dir.join(format!(".room-update-{}", Uuid::new_v4())));
+    fs::create_dir(&staging.0)
+        .with_context(|| format!("cannot write to {}, where room is installed", dir.display()))?;
 
     let asset = asset_name()?;
     let base = format!("{RELEASES_URL}/download/v{latest}");
@@ -213,16 +209,16 @@ fn install(latest: Version) -> Result<PathBuf> {
         bail!("could not extract {asset}");
     }
     let payload = staging.0.join(asset.trim_end_matches(".tar.gz"));
-    let binary = fs::read(payload.join("simgit")).context("the release has no simgit binary")?;
-    if fs::read(payload.join("sg")).ok().as_deref() != Some(&binary[..]) {
-        bail!("the release's simgit and sg binaries differ; nothing was replaced");
+    let binary = fs::read(payload.join("room")).context("the release has no room binary")?;
+    if fs::read(payload.join("simgit")).ok().as_deref() != Some(&binary[..]) {
+        bail!("the release's room and simgit binaries differ; nothing was replaced");
     }
 
-    // Replace the running binary, whatever its name, and the `sg` or `simgit`
-    // beside it only when it is this same binary: an `sg` from ast-grep or
-    // shadow-utils is not simgit's to replace.
-    let own = fs::read(&exe).context("read the running simgit")?;
-    let mut names: Vec<std::ffi::OsString> = ["sg", "simgit"]
+    // Replace the running binary, whatever its name, and the `room` or
+    // `simgit` beside it only when it is this same binary: a file of another
+    // program's under either name is not room's to replace.
+    let own = fs::read(&exe).context("read the running room")?;
+    let mut names: Vec<std::ffi::OsString> = ["room", "simgit"]
         .into_iter()
         .filter(|name| fs::read(dir.join(name)).is_ok_and(|bytes| bytes == own))
         .map(Into::into)
@@ -240,11 +236,11 @@ fn install(latest: Version) -> Result<PathBuf> {
         let reported = Command::new(&path)
             .arg("--version")
             .output()
-            .with_context(|| format!("run the downloaded simgit {latest}"))?;
+            .with_context(|| format!("run the downloaded room {latest}"))?;
         let reported = String::from_utf8_lossy(&reported.stdout).trim().to_owned();
-        if reported != format!("simgit {latest}") {
+        if reported != format!("room {latest}") {
             bail!(
-                "the downloaded simgit reports {reported:?}, not simgit {latest}; nothing was replaced"
+                "the downloaded room reports {reported:?}, not room {latest}; nothing was replaced"
             );
         }
         staged.push((path, dir.join(name)));
@@ -267,7 +263,7 @@ fn download(url: &str, path: &Path) -> Result<Vec<u8>> {
         .output();
     let output = match output {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            bail!("simgit update needs curl, which is not on PATH")
+            bail!("room update needs curl, which is not on PATH")
         }
         result => result.context("run curl")?,
     };
@@ -288,17 +284,17 @@ mod tests {
     #[test]
     fn install_method_reads_the_binarys_location() {
         let cargo_home = Path::new("/home/u/.cargo");
-        let brew = Path::new("/opt/homebrew/Cellar/simgit/0.5.0/bin/simgit");
+        let brew = Path::new("/opt/homebrew/Cellar/room/0.6.0/bin/room");
         assert_eq!(
             install_method(brew, cargo_home, true),
             InstallMethod::Homebrew
         );
-        let cargo = Path::new("/home/u/.cargo/bin/simgit");
+        let cargo = Path::new("/home/u/.cargo/bin/room");
         assert_eq!(
             install_method(cargo, cargo_home, true),
             InstallMethod::Cargo
         );
-        let other = Path::new("/home/u/.local/bin/simgit");
+        let other = Path::new("/home/u/.local/bin/room");
         assert_eq!(
             install_method(other, cargo_home, false),
             InstallMethod::Source
@@ -307,8 +303,8 @@ mod tests {
             install_method(other, cargo_home, true),
             InstallMethod::SelfManaged
         );
-        // Only a `Cellar/simgit` pair is Homebrew's, not any directory so named.
-        let lookalike = Path::new("/home/u/Cellar/tools/simgit");
+        // Only a `Cellar/room` pair is Homebrew's, not any directory so named.
+        let lookalike = Path::new("/home/u/Cellar/tools/room");
         assert_eq!(
             install_method(lookalike, cargo_home, true),
             InstallMethod::SelfManaged
@@ -325,15 +321,15 @@ mod tests {
 
     #[test]
     fn each_install_method_names_its_own_update_command() {
-        assert_eq!(InstallMethod::SelfManaged.command(), "simgit update");
-        assert_eq!(InstallMethod::Homebrew.command(), "brew upgrade simgit");
+        assert_eq!(InstallMethod::SelfManaged.command(), "room update");
+        assert_eq!(InstallMethod::Homebrew.command(), "brew upgrade room");
         assert_eq!(
             InstallMethod::Cargo.command(),
-            "cargo install simgit-cli --locked"
+            "cargo install roomtree --locked"
         );
         assert_eq!(
             InstallMethod::Source.command(),
-            "cargo install simgit-cli --locked"
+            "cargo install roomtree --locked"
         );
         assert_eq!(InstallMethod::SelfManaged.label(), "self");
         assert_eq!(InstallMethod::Homebrew.label(), "homebrew");

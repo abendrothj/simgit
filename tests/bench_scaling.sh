@@ -20,7 +20,7 @@ FSIZE_KB="${FSIZE_KB:-128}"    # size per file
 NS="${NS:-1 2 4 8}"            # session counts to test
 DISK_SETTLE_SECS="${DISK_SETTLE_SECS:-1}"
 
-[ -x "$ROOM" ] || { echo "missing $ROOM — run: cargo build -p room"; exit 1; }
+[ -x "$ROOM" ] || { echo "missing $ROOM — run: cargo build -p roomtree"; exit 1; }
 
 kb() { local v; v=$(du -sxk "$1" 2>/dev/null | awk '{print $1; exit}'); echo "${v:-0}"; }
 used_kb() { df -Pk "$1" | awk 'NR == 2 {print $3}'; }

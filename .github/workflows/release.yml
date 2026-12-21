@@ -1,9 +1,8 @@
 name: Release
 
-# On every version tag, build `simgit` for the common targets and publish
-# sg-<target>.tar.gz archives containing both the canonical `simgit` executable
-# and its `sg` alias. The archive layout matches room/Cargo.toml's cargo-binstall
-# metadata.
+# On every version tag, build `room` for the common targets and publish
+# room-<target>.tar.gz archives containing both `room` and its `simgit` alias.
+# The archive layout matches room/Cargo.toml's cargo-binstall metadata.
 
 on:
   push:
@@ -58,7 +57,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Packaging builds the crate from the files crates.io would get, which
       # catches a manifest or include list that only works in this checkout.
-      - run: cargo package --locked -p room
+      - run: cargo package --locked -p roomtree
 
   test:
     needs: verify
@@ -104,16 +103,16 @@ jobs:
       - name: Build
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          # Marks the binary as a release build, the only kind `simgit update`
+          # Marks the binary as a release build, the only kind `room update`
           # replaces with a newer release.
           ROOM_RELEASE_BUILD: "1"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p room
+        run: cargo build --release --locked --target ${{ matrix.target }} -p roomtree
       - name: Package
         run: |
-          dir="sg-${{ matrix.target }}"
+          dir="room-${{ matrix.target }}"
           mkdir "$dir"
-          cp "target/${{ matrix.target }}/release/simgit" "$dir/simgit"
-          cp "target/${{ matrix.target }}/release/simgit" "$dir/sg"
+          cp "target/${{ matrix.target }}/release/room" "$dir/room"
+          cp "target/${{ matrix.target }}/release/room" "$dir/simgit"
           cp README.md LICENSE "$dir/"
           tar czf "$dir.tar.gz" "$dir"
       # Run what a user would install, from the archive itself, on the
@@ -122,16 +121,16 @@ jobs:
         if: matrix.native
         run: |
           smoke="$(mktemp -d)"
-          tar xzf "sg-${{ matrix.target }}.tar.gz" -C "$smoke"
-          bin="$smoke/sg-${{ matrix.target }}"
-          cmp "$bin/simgit" "$bin/sg"
-          test "$("$bin/simgit" --version)" = "simgit ${GITHUB_REF_NAME#v}"
-          (cd "$smoke" && "$bin/simgit" --json doctor >/dev/null)
+          tar xzf "room-${{ matrix.target }}.tar.gz" -C "$smoke"
+          bin="$smoke/room-${{ matrix.target }}"
+          cmp "$bin/room" "$bin/simgit"
+          test "$("$bin/room" --version)" = "room ${GITHUB_REF_NAME#v}"
+          (cd "$smoke" && "$bin/room" --json doctor >/dev/null)
       - name: Upload packaged target
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-${{ matrix.target }}
-          path: sg-${{ matrix.target }}.tar.gz
+          path: room-${{ matrix.target }}.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -156,14 +155,15 @@ jobs:
         working-directory: dist
         run: |
           sha256sum \
-            sg-aarch64-apple-darwin.tar.gz \
-            sg-x86_64-apple-darwin.tar.gz \
-            sg-aarch64-unknown-linux-gnu.tar.gz \
-            sg-x86_64-unknown-linux-gnu.tar.gz \
+            room-aarch64-apple-darwin.tar.gz \
+            room-x86_64-apple-darwin.tar.gz \
+            room-aarch64-unknown-linux-gnu.tar.gz \
+            room-x86_64-unknown-linux-gnu.tar.gz \
             > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 4
-      # Every simgit since 0.5.0 trusts only this key, so a release that
-      # cannot be signed with it, or verified by room/minisign.pub, stops here.
+      # Every simgit since 0.5.0, and every room, trusts only this key, so a
+      # release that cannot be signed with it, or verified by
+      # room/minisign.pub, stops here.
       - name: Sign the checksum manifest
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -172,7 +172,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y minisign
           key="$RUNNER_TEMP/minisign.key"
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
-          minisign -S -s "$key" -m dist/SHA256SUMS -t "simgit $GITHUB_REF_NAME"
+          minisign -S -s "$key" -m dist/SHA256SUMS -t "room $GITHUB_REF_NAME"
           rm -f "$key"
           minisign -V -p room/minisign.pub -m dist/SHA256SUMS
       # Stage everything on a draft and check what GitHub now serves before
@@ -191,10 +191,10 @@ jobs:
             gh release create "$tag" --draft --verify-tag --title "$tag" --generate-notes
           fi
           gh release upload "$tag" \
-            dist/sg-aarch64-apple-darwin.tar.gz \
-            dist/sg-x86_64-apple-darwin.tar.gz \
-            dist/sg-aarch64-unknown-linux-gnu.tar.gz \
-            dist/sg-x86_64-unknown-linux-gnu.tar.gz \
+            dist/room-aarch64-apple-darwin.tar.gz \
+            dist/room-x86_64-apple-darwin.tar.gz \
+            dist/room-aarch64-unknown-linux-gnu.tar.gz \
+            dist/room-x86_64-unknown-linux-gnu.tar.gz \
             dist/SHA256SUMS \
             dist/SHA256SUMS.minisig \
             --clobber

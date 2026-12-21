@@ -2398,7 +2398,7 @@ fn marketplace_ref_names_a_release_no_newer_than_the_crate() {
     let source = &market["plugins"][0]["source"];
     assert_eq!(source["source"], "url", "{source}");
     assert_eq!(
-        source["url"], "https://github.com/abendrothj/simgit.git",
+        source["url"], "https://github.com/abendrothj/room.git",
         "{source}"
     );
     let reference = source["ref"].as_str().expect("marketplace plugin ref");
@@ -2449,12 +2449,12 @@ const HOOK_REMOVE_GIT_CALLS: usize = 11;
 
 /// The test binary is a source build, so it learns of releases from
 /// crates.io's index.
-const NEWER_RELEASE: &str = r#"{"name":"simgit-cli","vers":"9.9.9","yanked":false}"#;
+const NEWER_RELEASE: &str = r#"{"name":"roomtree","vers":"9.9.9","yanked":false}"#;
 
 impl HookFixture {
     /// The cache `SessionStart` reads the latest release from.
     fn update_cache(&self) -> PathBuf {
-        self.root.join(".cache/simgit/latest-crates")
+        self.root.join(".cache/room/latest-crates")
     }
 
     /// `SessionStart` with the update check on and `curl` replaced by one that
@@ -2514,7 +2514,7 @@ fn session_start_shows_a_newer_release_to_the_person() {
     let message = shown["systemMessage"].as_str().unwrap();
     assert!(
         message.starts_with(&format!(
-            "simgit 9.9.9 is available (you have {}); update with: ",
+            "room 9.9.9 is available (you have {}); update with: ",
             env!("CARGO_PKG_VERSION")
         )),
         "{message}"
@@ -2524,7 +2524,7 @@ fn session_start_shows_a_newer_release_to_the_person() {
 #[test]
 fn session_start_says_nothing_when_current_in_ci_or_switched_off() {
     let fixture = HookFixture::new();
-    fixture.cache_release(r#"{"name":"simgit-cli","vers":"0.0.1","yanked":false}"#);
+    fixture.cache_release(r#"{"name":"roomtree","vers":"0.0.1","yanked":false}"#);
     let current = fixture.session_start("0", &[]);
     assert_eq!(current.status.code(), Some(0), "{}", stderr(&current));
     assert!(
@@ -2565,7 +2565,7 @@ fn session_start_refreshes_a_stale_cache_without_waiting() {
 }
 
 /// The plugin's `SessionStart` command must pass the hook's message through,
-/// and still name the upgrade when simgit is missing or too old.
+/// and still name the upgrade when room is missing or too old.
 #[test]
 fn session_start_hook_passes_its_message_through() {
     let hooks = read_json(concat!(
@@ -2583,9 +2583,9 @@ fn session_start_hook_passes_its_message_through() {
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"systemMessage\": \"newer\"}'\n",
             "\"newer\"",
         ),
-        ("#!/bin/sh\nexit 2\n", "needs simgit 0.5.0 or newer"),
+        ("#!/bin/sh\nexit 2\n", "needs room 0.5.0 or newer"),
     ] {
-        let stub = bin.join("simgit");
+        let stub = bin.join("room");
         fs::write(&stub, script).unwrap();
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
         let output = Command::new("sh")

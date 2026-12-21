@@ -28,7 +28,7 @@ impl Release {
         // Tests run in parallel threads, and the clock alone can repeat.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "simgit-install-test-{}-{}-{}",
+            "room-install-test-{}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
             SystemTime::now()
@@ -43,7 +43,7 @@ impl Release {
             ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
             other => panic!("unsupported installer test target: {other:?}"),
         };
-        let archive_dir = format!("sg-{target}");
+        let archive_dir = format!("room-{target}");
         let fixture = Release {
             release: root.join("release"),
             asset: format!("{archive_dir}.tar.gz"),
@@ -57,17 +57,17 @@ impl Release {
 
         let payload = fixture.payload();
         fs::create_dir(&payload).expect("create archive directory");
-        let binary = payload.join("simgit");
+        let binary = payload.join("room");
         // `doctor` answers the installer's copy-on-write probe from the test.
         fs::write(
             &binary,
-            "#!/bin/sh\ncase \"$*\" in\n*doctor*) printf '{\\n  \"cow_supported\": %s\\n}\\n' \"${SIMGIT_TEST_COW:-null}\" ;;\n\
-             *) printf 'simgit 0.0.0\\n' ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n*doctor*) printf '{\\n  \"cow_supported\": %s\\n}\\n' \"${ROOM_TEST_COW:-null}\" ;;\n\
+             *) printf 'room 0.0.0\\n' ;;\nesac\n",
         )
         .expect("create binary fixture");
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))
             .expect("make binary executable");
-        fs::copy(&binary, payload.join("sg")).expect("create alias fixture");
+        fs::copy(&binary, payload.join("simgit")).expect("create alias fixture");
         fixture.package();
 
         // The URL is the last argument and the destination follows `-o`,
@@ -75,10 +75,10 @@ impl Release {
         let curl = fixture.bin.join("curl");
         fs::write(
             &curl,
-            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$SIMGIT_TEST_RELEASE/../curl.log\"\n\
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$ROOM_TEST_RELEASE/../curl.log\"\n\
              out=\nurl=\nwhile [ $# -gt 0 ]; do\n\
              \tcase \"$1\" in\n\t-o) out=$2; shift 2 ;;\n\t*) url=$1; shift ;;\n\tesac\n\
-             done\ncp \"$SIMGIT_TEST_RELEASE/${url##*/}\" \"$out\"\n",
+             done\ncp \"$ROOM_TEST_RELEASE/${url##*/}\" \"$out\"\n",
         )
         .expect("create local release fetcher");
         fs::set_permissions(&curl, fs::Permissions::from_mode(0o755))
@@ -91,8 +91,8 @@ impl Release {
         let minisign = fixture.bin.join("minisign");
         fs::write(
             &minisign,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$SIMGIT_TEST_RELEASE/../minisign.log\"\n\
-             exit \"${SIMGIT_TEST_MINISIGN_EXIT:-0}\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$ROOM_TEST_RELEASE/../minisign.log\"\n\
+             exit \"${ROOM_TEST_MINISIGN_EXIT:-0}\"\n",
         )
         .expect("create minisign fixture");
         fs::set_permissions(&minisign, fs::Permissions::from_mode(0o755))
@@ -144,9 +144,9 @@ impl Release {
         let path = format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap());
         Command::new("sh")
             .arg(&installer)
-            .env("SIMGIT_VERSION", version)
-            .env("SIMGIT_INSTALL_DIR", &self.install)
-            .env("SIMGIT_TEST_RELEASE", &self.release)
+            .env("ROOM_VERSION", version)
+            .env("ROOM_INSTALL_DIR", &self.install)
+            .env("ROOM_TEST_RELEASE", &self.release)
             .env("PATH", &path)
             .envs(env.iter().copied())
             .output()
@@ -207,8 +207,8 @@ fn pinned_install_refuses_a_different_binary_version() {
         "stderr: {}",
         String::from_utf8_lossy(&mismatched.stderr)
     );
+    assert!(!release.install.join("room").exists());
     assert!(!release.install.join("simgit").exists());
-    assert!(!release.install.join("sg").exists());
 
     let matching = release.install("v0.0.0");
     assert!(
@@ -216,8 +216,8 @@ fn pinned_install_refuses_a_different_binary_version() {
         "stderr: {}",
         String::from_utf8_lossy(&matching.stderr)
     );
+    assert!(release.install.join("room").exists());
     assert!(release.install.join("simgit").exists());
-    assert!(release.install.join("sg").exists());
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn a_malformed_version_is_refused_before_any_download() {
         assert!(!refused.status.success(), "{version:?} was accepted");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
-            stderr.contains("SIMGIT_VERSION must look like v1.2.3"),
+            stderr.contains("ROOM_VERSION must look like v1.2.3"),
             "{version:?}: {stderr}"
         );
         assert_eq!(stderr.lines().count(), 1, "{version:?}: {stderr}");
@@ -286,8 +286,8 @@ fn assert_refused(release: &Release, message: &str) {
         stderr.contains(message),
         "wanted {message:?}, got: {stderr}"
     );
+    assert!(!release.install.join("room").exists());
     assert!(!release.install.join("simgit").exists());
-    assert!(!release.install.join("sg").exists());
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn a_checksum_mismatch_is_refused() {
 #[test]
 fn a_manifest_without_the_archive_is_refused() {
     let release = Release::new();
-    release.manifest(&format!("{}  sg-other.tar.gz\n", "0".repeat(64)));
+    release.manifest(&format!("{}  room-other.tar.gz\n", "0".repeat(64)));
     assert_refused(&release, "has no record for");
     release.manifest("");
     assert_refused(&release, "has no record for");
@@ -351,21 +351,21 @@ fn a_malformed_checksum_record_is_refused() {
 }
 
 #[test]
-fn an_sg_that_differs_from_simgit_is_refused() {
+fn a_simgit_alias_that_differs_from_room_is_refused() {
     let release = Release::new();
-    fs::write(release.payload().join("sg"), "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(release.payload().join("simgit"), "#!/bin/sh\nexit 0\n").unwrap();
     release.package();
-    assert_refused(&release, "non-equivalent simgit and sg binaries");
+    assert_refused(&release, "non-equivalent room and simgit binaries");
 }
 
 #[test]
 fn an_archive_without_sg_is_refused() {
     let release = Release::new();
-    fs::remove_file(release.payload().join("sg")).unwrap();
+    fs::remove_file(release.payload().join("simgit")).unwrap();
     release.package();
     assert_refused(
         &release,
-        &format!("did not contain {}/sg", release.archive_dir),
+        &format!("did not contain {}/simgit", release.archive_dir),
     );
 }
 
@@ -378,10 +378,10 @@ fn wget_is_used_when_curl_is_missing() {
     assert!(!tools.join("curl").exists());
     fs::write(
         release.bin.join("wget"),
-        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$SIMGIT_TEST_RELEASE/../wget.log\"\n\
+        "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >>\"$ROOM_TEST_RELEASE/../wget.log\"\n\
          out=\nurl=\nwhile [ $# -gt 0 ]; do\n\
          \tcase \"$1\" in\n\t-qO|-O) out=$2; shift 2 ;;\n\t-*) shift ;;\n\t*) url=$1; shift ;;\n\tesac\n\
-         done\ncp \"$SIMGIT_TEST_RELEASE/${url##*/}\" \"$out\"\n",
+         done\ncp \"$ROOM_TEST_RELEASE/${url##*/}\" \"$out\"\n",
     )
     .unwrap();
     fs::set_permissions(release.bin.join("wget"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -401,11 +401,11 @@ fn wget_is_used_when_curl_is_missing() {
         "wget calls: {log}"
     );
     assert_eq!(release.fetches(), "", "curl was used");
+    assert!(release.install.join("room").exists());
     assert!(release.install.join("simgit").exists());
-    assert!(release.install.join("sg").exists());
 }
 
-/// The fuse-overlayfs hint is for filesystems without reflink; where simgit's
+/// The fuse-overlayfs hint is for filesystems without reflink; where room's
 /// own probe finds copy-on-write clones it would only be noise.
 #[cfg(target_os = "linux")]
 #[test]
@@ -422,7 +422,7 @@ fn the_fuse_overlayfs_hint_appears_only_without_reflink() {
     }
     let release = Release::new();
     for (cow, hinted) in [("true", false), ("false", true), ("null", true)] {
-        let installed = release.install_with("v0.0.0", &[("SIMGIT_TEST_COW", cow)]);
+        let installed = release.install_with("v0.0.0", &[("ROOM_TEST_COW", cow)]);
         assert!(installed.status.success(), "cow={cow}");
         let stdout = String::from_utf8_lossy(&installed.stdout);
         assert_eq!(
@@ -472,15 +472,15 @@ fn installer_checks_the_signature_with_the_release_key() {
 #[test]
 fn installer_rejects_a_bad_signature_when_minisign_is_present() {
     let release = Release::new();
-    let installed = release.install_with("v0.0.0", &[("SIMGIT_TEST_MINISIGN_EXIT", "1")]);
+    let installed = release.install_with("v0.0.0", &[("ROOM_TEST_MINISIGN_EXIT", "1")]);
     assert!(!installed.status.success(), "a bad signature was installed");
     assert!(
         String::from_utf8_lossy(&installed.stderr).contains("signature"),
         "stderr: {}",
         String::from_utf8_lossy(&installed.stderr)
     );
+    assert!(!release.install.join("room").exists());
     assert!(!release.install.join("simgit").exists());
-    assert!(!release.install.join("sg").exists());
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn installer_requires_minisign_when_asked() {
     let path = release.path_without_minisign();
     let installed = release.install_with(
         "v0.0.0",
-        &[("PATH", &path), ("SIMGIT_REQUIRE_SIGNATURE", "1")],
+        &[("PATH", &path), ("ROOM_REQUIRE_SIGNATURE", "1")],
     );
     assert!(
         !installed.status.success(),
@@ -497,11 +497,11 @@ fn installer_requires_minisign_when_asked() {
     );
     assert!(
         String::from_utf8_lossy(&installed.stderr)
-            .contains("SIMGIT_REQUIRE_SIGNATURE is set but minisign is not installed"),
+            .contains("ROOM_REQUIRE_SIGNATURE is set but minisign is not installed"),
         "stderr: {}",
         String::from_utf8_lossy(&installed.stderr)
     );
-    assert!(!release.install.join("simgit").exists());
+    assert!(!release.install.join("room").exists());
 }
 
 #[test]
@@ -523,5 +523,42 @@ fn installer_says_when_it_checked_only_the_checksum() {
         said.contains("minisign not found; verified the checksum only"),
         "output: {said}"
     );
-    assert!(release.install.join("simgit").exists());
+    assert!(release.install.join("room").exists());
+}
+
+/// Scripts written for simgit keep working: each `SIMGIT_` setting is read
+/// when its `ROOM_` name is unset.
+#[test]
+fn the_installer_reads_simgit_settings_when_room_ones_are_unset() {
+    let release = Release::new();
+    let old_dir = release.root.join("old-bin");
+    let old_dir_text = old_dir.to_str().unwrap();
+
+    let pinned = release.install_with(
+        "",
+        &[
+            ("SIMGIT_VERSION", "v9.9.9"),
+            ("SIMGIT_INSTALL_DIR", old_dir_text),
+        ],
+    );
+    assert!(
+        String::from_utf8_lossy(&pinned.stderr).contains("does not match requested v9.9.9"),
+        "stderr: {}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+
+    let installed = release.install_with(
+        "v0.0.0",
+        &[
+            ("ROOM_INSTALL_DIR", ""),
+            ("SIMGIT_INSTALL_DIR", old_dir_text),
+        ],
+    );
+    assert!(
+        installed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(old_dir.join("room").exists() && old_dir.join("simgit").exists());
+    assert!(!release.install.join("room").exists());
 }

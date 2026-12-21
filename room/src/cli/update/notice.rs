@@ -1,4 +1,4 @@
-//! The once-a-day notice that a newer simgit is out. The network check never
+//! The once-a-day notice that a newer room is out. The network check never
 //! delays a command: a detached `curl` writes GitHub's answer into a cache
 //! file, and a later command reads it.
 
@@ -29,7 +29,7 @@ pub(crate) fn after_command(json: bool, quiet: bool) {
 }
 
 /// The notice for Claude Code to show when a session starts: someone who uses
-/// simgit only through the plugin never types a command that could show it.
+/// room only through the plugin never types a command that could show it.
 pub(crate) fn session_start_message() -> Option<String> {
     let set = |name: &str| std::env::var_os(name).is_some();
     if switched_off(&set) {
@@ -49,7 +49,7 @@ fn check() -> Option<String> {
         let current = current_version();
         (latest > current).then(|| {
             format!(
-                "simgit {latest} is available (you have {current}); update with: {}",
+                "room {latest} is available (you have {current}); update with: {}",
                 method.command()
             )
         })
@@ -72,13 +72,13 @@ fn switched_off(set: &dyn Fn(&str) -> bool) -> bool {
     set("CI") || set("ROOM_NO_UPDATE_CHECK") || set("SIMGIT_NO_UPDATE_CHECK")
 }
 
-/// `$XDG_CACHE_HOME/simgit`, else `$HOME/.cache/simgit`.
+/// `$XDG_CACHE_HOME/room`, else `$HOME/.cache/room`.
 fn cache_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("simgit"))
+    Some(base.join("room"))
 }
 
 /// The release `feed`'s cached answer names. Anything else, such as the empty
@@ -119,7 +119,7 @@ fn refresh(path: &Path, feed: Feed) {
         .stdout(cache)
         .stderr(Stdio::null())
         // Its own process group, so the hangup or group kill that follows
-        // simgit's exit (a closed terminal, a hook runner) does not end it.
+        // room's exit (a closed terminal, a hook runner) does not end it.
         .process_group(0)
         .spawn();
 }
@@ -130,7 +130,7 @@ mod tests {
     use std::time::Duration;
 
     fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simgit-notice-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("room-notice-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
@@ -156,16 +156,16 @@ mod tests {
         assert_eq!(cached_latest(&path, Feed::GitHub), None, "missing");
         fs::write(
             &path,
-            "https://github.com/abendrothj/simgit/releases/tag/v0.6.0",
+            "https://github.com/abendrothj/room/releases/tag/v0.6.0",
         )
         .unwrap();
         assert_eq!(cached_latest(&path, Feed::GitHub), Version::parse("0.6.0"));
         for junk in [
             "",
-            "https://github.com/abendrothj/simgit/releases/ta",
+            "https://github.com/abendrothj/room/releases/ta",
             "<html>rate limited</html>",
-            "https://github.com/someone/simgit/releases/tag/v0.6.0",
-            "https://github.com/abendrothj/simgit/releases/tag/v0.6.0-rc1",
+            "https://github.com/someone/room/releases/tag/v0.6.0",
+            "https://github.com/abendrothj/room/releases/tag/v0.6.0-rc1",
         ] {
             fs::write(&path, junk).unwrap();
             assert_eq!(cached_latest(&path, Feed::GitHub), None, "{junk:?}");

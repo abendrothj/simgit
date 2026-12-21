@@ -1,4 +1,4 @@
-//! `simgit update` and the update notice, against a release served from disk.
+//! `room update` and the update notice, against a release served from disk.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 const LATEST: &str = "9.9.9";
 
-/// A signed release on disk, a copy of the simgit under test installed the
+/// A signed release on disk, a copy of the room under test installed the
 /// way `install.sh` installs it, and a `curl` first on `PATH` that answers
 /// as GitHub does: the `releases/latest` redirect, and each release asset.
 /// Every `curl` call's arguments are logged.
@@ -29,7 +29,7 @@ impl Drop for FakeRelease {
 
 impl FakeRelease {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("simgit-update-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-update-{}", uuid::Uuid::new_v4()));
         let root = {
             fs::create_dir_all(&root).unwrap();
             root.canonicalize().unwrap()
@@ -44,7 +44,7 @@ impl FakeRelease {
         fs::create_dir_all(&fixture.installed).unwrap();
         fs::create_dir_all(&fixture.tools).unwrap();
         fs::create_dir_all(&fixture.release).unwrap();
-        for name in ["simgit", "sg"] {
+        for name in ["room", "simgit"] {
             fs::copy(env!("CARGO_BIN_EXE_room"), fixture.installed.join(name)).unwrap();
         }
         let curl = fixture.tools.join("curl");
@@ -59,11 +59,11 @@ impl FakeRelease {
              case \"$url\" in\n\
              */releases/latest)\n\
              \t[ \"$format\" = '%{redirect_url}' ] || exit 2\n\
-             \tprintf 'https://github.com/abendrothj/simgit/releases/tag/v%s' \"$ROOM_TEST_LATEST\" ;;\n\
-             */Formula/simgit.rb)\n\
+             \tprintf 'https://github.com/abendrothj/room/releases/tag/v%s' \"$ROOM_TEST_LATEST\" ;;\n\
+             */Formula/room.rb)\n\
              \tprintf '  version \"%s\"\\n' \"${ROOM_TEST_FORMULA:-0.0.1}\" ;;\n\
-             */si/mg/simgit-cli)\n\
-             \tprintf '{\"name\":\"simgit-cli\",\"vers\":\"%s\",\"yanked\":false}\\n' \"${ROOM_TEST_CRATE:-0.0.1}\" ;;\n\
+             */ro/om/roomtree)\n\
+             \tprintf '{\"name\":\"room\",\"vers\":\"%s\",\"yanked\":false}\\n' \"${ROOM_TEST_CRATE:-0.0.1}\" ;;\n\
              */releases/download/*)\n\
              \trest=${url#*/releases/download/}\n\
              \tsource=\"$ROOM_TEST_ROOT/release/$rest\"\n\
@@ -96,7 +96,7 @@ impl FakeRelease {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command(&self.installed.join("simgit"))
+        self.command(&self.installed.join("room"))
             .args(args)
             .output()
             .unwrap()
@@ -107,21 +107,21 @@ impl FakeRelease {
     }
 
     /// Publish release `v{LATEST}`: an archive of two identical scripts that
-    /// report `simgit {reports}`, its `SHA256SUMS`, and that manifest signed
+    /// report `room {reports}`, its `SHA256SUMS`, and that manifest signed
     /// with `keys`.
     fn publish(&self, reports: &str, keys: &minisign::KeyPair) {
         let folder = self.release.join(format!("v{LATEST}"));
-        let payload = folder.join(format!("sg-{}", target()));
+        let payload = folder.join(format!("room-{}", target()));
         fs::create_dir_all(&payload).unwrap();
-        for name in ["simgit", "sg"] {
+        for name in ["room", "simgit"] {
             let script = payload.join(name);
-            fs::write(&script, format!("#!/bin/sh\necho 'simgit {reports}'\n")).unwrap();
+            fs::write(&script, format!("#!/bin/sh\necho 'room {reports}'\n")).unwrap();
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let asset = format!("sg-{}.tar.gz", target());
+        let asset = format!("room-{}.tar.gz", target());
         let packed = Command::new("tar")
             .current_dir(&folder)
-            .args(["czf", &asset, &format!("sg-{}", target())])
+            .args(["czf", &asset, &format!("room-{}", target())])
             .status()
             .unwrap();
         assert!(packed.success());
@@ -146,7 +146,7 @@ impl FakeRelease {
 
     /// The installed binaries' contents, to show a failed update changed nothing.
     fn snapshot(&self) -> Vec<(String, Option<Vec<u8>>)> {
-        ["simgit", "sg"]
+        ["room", "simgit"]
             .into_iter()
             .map(|name| (name.to_owned(), fs::read(self.installed.join(name)).ok()))
             .collect()
@@ -198,7 +198,7 @@ fn update_check_reports_the_latest_release_as_json() {
             "latest": LATEST,
             "update_available": true,
             "install_method": "self",
-            "command": "simgit update",
+            "command": "room update",
         })
     );
 }
@@ -212,7 +212,7 @@ fn update_check_passes_only_https_flags_to_curl() {
     assert!(log.contains("--proto =https"), "{log}");
     assert!(log.contains("--tlsv1.2"), "{log}");
     assert!(
-        log.contains("https://github.com/abendrothj/simgit/releases/latest"),
+        log.contains("https://github.com/abendrothj/room/releases/latest"),
         "{log}"
     );
 }
@@ -221,7 +221,7 @@ fn update_check_passes_only_https_flags_to_curl() {
 fn update_check_names_a_missing_curl() {
     let fixture = FakeRelease::new();
     let output = fixture
-        .command(&fixture.installed.join("simgit"))
+        .command(&fixture.installed.join("room"))
         .env("PATH", fixture.root.join("no-tools"))
         .args(["--json", "update", "--check"])
         .output()
@@ -243,11 +243,11 @@ fn update_replaces_both_binaries_with_a_verified_release() {
     assert_eq!(report["updated"], true, "{report}");
     assert_eq!(report["previous"], env!("CARGO_PKG_VERSION"), "{report}");
     assert_eq!(report["current"], LATEST, "{report}");
-    for name in ["simgit", "sg"] {
+    for name in ["room", "simgit"] {
         let binary = fixture.installed.join(name);
         assert_eq!(
             fixture.version_of(&binary),
-            format!("simgit {LATEST}"),
+            format!("room {LATEST}"),
             "{name}"
         );
     }
@@ -276,7 +276,7 @@ fn update_refuses_a_bad_signature_and_replaces_nothing() {
 fn update_refuses_a_checksum_mismatch_and_replaces_nothing() {
     let fixture = FakeRelease::new();
     fixture.publish(LATEST, &fixture.keys);
-    let asset = format!("sg-{}.tar.gz", target());
+    let asset = format!("room-{}.tar.gz", target());
     fixture.sign_manifest(&format!("{}  {asset}\n", "0".repeat(64)), &fixture.keys);
     let before = fixture.snapshot();
     let output = fixture.run(&["update"]);
@@ -300,7 +300,7 @@ fn update_refuses_a_release_reporting_another_version() {
 fn update_is_a_no_op_when_already_current() {
     let fixture = FakeRelease::new();
     let output = fixture
-        .command(&fixture.installed.join("simgit"))
+        .command(&fixture.installed.join("room"))
         .env("ROOM_TEST_LATEST", "0.0.1")
         .args(["--json", "update"])
         .output()
@@ -322,14 +322,14 @@ fn update_is_a_no_op_when_already_current() {
 fn update_refuses_homebrew_and_cargo_installs() {
     let fixture = FakeRelease::new();
     fixture.publish(LATEST, &fixture.keys);
-    let brew = fixture.root.join("Cellar/simgit/0.5.0/bin");
+    let brew = fixture.root.join("Cellar/room/0.6.0/bin");
     let cargo = fixture.root.join("cargo/bin");
     for (folder, command) in [
-        (&brew, "brew upgrade simgit"),
-        (&cargo, "cargo install simgit-cli --locked"),
+        (&brew, "brew upgrade room"),
+        (&cargo, "cargo install roomtree --locked"),
     ] {
         fs::create_dir_all(folder).unwrap();
-        let binary = folder.join("simgit");
+        let binary = folder.join("room");
         fs::copy(env!("CARGO_BIN_EXE_room"), &binary).unwrap();
         let before = fs::read(&binary).unwrap();
         let output = fixture
@@ -355,16 +355,16 @@ fn update_replaces_the_target_of_a_symlinked_binary() {
     fixture.publish(LATEST, &fixture.keys);
     let links = fixture.root.join("links");
     fs::create_dir(&links).unwrap();
-    let link = links.join("simgit");
-    std::os::unix::fs::symlink(fixture.installed.join("simgit"), &link).unwrap();
+    let link = links.join("room");
+    std::os::unix::fs::symlink(fixture.installed.join("room"), &link).unwrap();
     let output = fixture.command(&link).arg("update").output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(fs::symlink_metadata(&link)
         .unwrap()
         .file_type()
         .is_symlink());
-    let installed = fixture.installed.join("simgit");
-    assert_eq!(fixture.version_of(&installed), format!("simgit {LATEST}"));
+    let installed = fixture.installed.join("room");
+    assert_eq!(fixture.version_of(&installed), format!("room {LATEST}"));
 }
 
 #[test]
@@ -393,22 +393,22 @@ fn update_reports_an_unwritable_directory_and_replaces_nothing() {
 fn update_replaces_only_the_binaries_present() {
     let fixture = FakeRelease::new();
     fixture.publish(LATEST, &fixture.keys);
-    fs::remove_file(fixture.installed.join("sg")).unwrap();
+    fs::remove_file(fixture.installed.join("simgit")).unwrap();
     let output = fixture.run(&["update"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!fixture.installed.join("sg").exists());
-    let installed = fixture.installed.join("simgit");
-    assert_eq!(fixture.version_of(&installed), format!("simgit {LATEST}"));
+    assert!(!fixture.installed.join("simgit").exists());
+    let installed = fixture.installed.join("room");
+    assert_eq!(fixture.version_of(&installed), format!("room {LATEST}"));
 }
 
-const LATEST_URL: &str = "https://github.com/abendrothj/simgit/releases/tag/v9.9.9";
+const LATEST_URL: &str = "https://github.com/abendrothj/room/releases/tag/v9.9.9";
 
 impl FakeRelease {
     fn cache(&self) -> PathBuf {
-        self.root.join("cache/simgit/latest")
+        self.root.join("cache/room/latest")
     }
 
-    /// The installed simgit with `args` under a pseudo-terminal, as a person
+    /// The installed room with `args` under a pseudo-terminal, as a person
     /// runs it; stdout and stderr arrive together on stdout.
     fn on_terminal(&self, args: &[&str], path: &str) -> Command {
         let python = which("python3");
@@ -422,7 +422,7 @@ impl FakeRelease {
                 "-c",
                 "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))",
             ])
-            .arg(self.installed.join("simgit"))
+            .arg(self.installed.join("room"))
             .args(args);
         command
     }
@@ -452,7 +452,7 @@ fn notice_shows_a_newer_cached_release_on_a_terminal() {
     let shown = String::from_utf8_lossy(&output.stdout);
     assert!(
         shown.contains(&format!(
-            "simgit {LATEST} is available (you have {}); update with: simgit update",
+            "room {LATEST} is available (you have {}); update with: room update",
             env!("CARGO_PKG_VERSION")
         )),
         "{shown}"
@@ -471,7 +471,7 @@ fn notice_never_reaches_json_or_piped_output() {
     assert!(on_terminal.status.success());
     assert!(!String::from_utf8_lossy(&on_terminal.stdout).contains("is available"));
     let piped = fixture
-        .command(&fixture.installed.join("simgit"))
+        .command(&fixture.installed.join("room"))
         .env_remove("CI")
         .current_dir(&fixture.root)
         .arg("doctor")
@@ -523,7 +523,7 @@ fn notice_is_silent_when_curl_is_missing() {
     assert!(!shown.contains("is available"), "{shown}");
 }
 
-/// A user's `~/.curlrc` must not change what simgit asks curl: `location`
+/// A user's `~/.curlrc` must not change what room asks curl: `location`
 /// there would follow the `releases/latest` redirect and lose its answer.
 #[test]
 fn update_ignores_the_users_curlrc() {
@@ -565,42 +565,42 @@ fn update_gives_up_on_a_stalled_connection() {
     }
 }
 
-/// Another program's `sg` (ast-grep, shadow-utils) beside a hand-installed
-/// simgit is not simgit's to replace.
+/// Another program's `simgit` beside a hand-installed room is not room's to
+/// replace.
 #[test]
-fn update_leaves_another_programs_sg_alone() {
+fn update_leaves_another_programs_simgit_alone() {
     let fixture = FakeRelease::new();
     fixture.publish(LATEST, &fixture.keys);
-    let foreign = "#!/bin/sh\necho ast-grep\n";
-    fs::write(fixture.installed.join("sg"), foreign).unwrap();
+    let foreign = "#!/bin/sh\necho another program\n";
+    fs::write(fixture.installed.join("simgit"), foreign).unwrap();
     let output = fixture.run(&["update"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
-        fs::read_to_string(fixture.installed.join("sg")).unwrap(),
+        fs::read_to_string(fixture.installed.join("simgit")).unwrap(),
         foreign
     );
-    let installed = fixture.installed.join("simgit");
-    assert_eq!(fixture.version_of(&installed), format!("simgit {LATEST}"));
+    let installed = fixture.installed.join("room");
+    assert_eq!(fixture.version_of(&installed), format!("room {LATEST}"));
 }
 
-/// Run as `sg` with no `simgit` beside it, `update` replaces `sg` alone.
+/// Run as `simgit` with no `room` beside it, `update` replaces `simgit` alone.
 #[test]
-fn update_run_as_sg_replaces_only_sg() {
+fn update_run_as_simgit_replaces_only_simgit() {
     let fixture = FakeRelease::new();
     fixture.publish(LATEST, &fixture.keys);
-    fs::remove_file(fixture.installed.join("simgit")).unwrap();
-    let sg = fixture.installed.join("sg");
-    let output = fixture.command(&sg).arg("update").output().unwrap();
+    fs::remove_file(fixture.installed.join("room")).unwrap();
+    let alias = fixture.installed.join("simgit");
+    let output = fixture.command(&alias).arg("update").output().unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(!fixture.installed.join("simgit").exists());
-    assert_eq!(fixture.version_of(&sg), format!("simgit {LATEST}"));
+    assert!(!fixture.installed.join("room").exists());
+    assert_eq!(fixture.version_of(&alias), format!("room {LATEST}"));
 }
 
-/// A copy of the simgit under test at `folder`, where a package manager
+/// A copy of the room under test at `folder`, where a package manager
 /// would have put it.
 fn installed_at(fixture: &FakeRelease, folder: &Path) -> PathBuf {
     fs::create_dir_all(folder).unwrap();
-    let binary = folder.join("simgit");
+    let binary = folder.join("room");
     fs::copy(env!("CARGO_BIN_EXE_room"), &binary).unwrap();
     let _ = fixture;
     binary
@@ -611,7 +611,7 @@ fn installed_at(fixture: &FakeRelease, folder: &Path) -> PathBuf {
 #[test]
 fn update_check_reads_homebrews_formula_for_a_homebrew_install() {
     let fixture = FakeRelease::new();
-    let binary = installed_at(&fixture, &fixture.root.join("Cellar/simgit/0.5.0/bin"));
+    let binary = installed_at(&fixture, &fixture.root.join("Cellar/room/0.6.0/bin"));
     let output = fixture
         .command(&binary)
         .env("ROOM_TEST_FORMULA", "9.9.8")
@@ -622,10 +622,10 @@ fn update_check_reads_homebrews_formula_for_a_homebrew_install() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["latest"], "9.9.8", "{report}");
     assert_eq!(report["install_method"], "homebrew", "{report}");
-    assert_eq!(report["command"], "brew upgrade simgit", "{report}");
+    assert_eq!(report["command"], "brew upgrade room", "{report}");
     assert!(
         fixture.curl_log().contains(
-            "https://raw.githubusercontent.com/abendrothj/homebrew-tap/main/Formula/simgit.rb"
+            "https://raw.githubusercontent.com/abendrothj/homebrew-tap/main/Formula/room.rb"
         ),
         "{}",
         fixture.curl_log()
@@ -651,7 +651,7 @@ fn update_check_reads_crates_io_for_a_cargo_install() {
     assert!(
         fixture
             .curl_log()
-            .contains("https://index.crates.io/si/mg/simgit-cli"),
+            .contains("https://index.crates.io/ro/om/roomtree"),
         "{}",
         fixture.curl_log()
     );
@@ -662,7 +662,7 @@ fn update_check_reads_crates_io_for_a_cargo_install() {
 #[test]
 fn notice_for_a_homebrew_install_waits_for_the_formula() {
     let fixture = FakeRelease::new();
-    let binary = installed_at(&fixture, &fixture.root.join("Cellar/simgit/0.5.0/bin"));
+    let binary = installed_at(&fixture, &fixture.root.join("Cellar/room/0.6.0/bin"));
     let cache = fixture.cache().parent().unwrap().to_path_buf();
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("latest"), LATEST_URL).unwrap();
@@ -694,7 +694,7 @@ fn notice_for_a_homebrew_install_waits_for_the_formula() {
     let after = run(LATEST);
     assert!(
         after.contains(&format!(
-            "simgit {LATEST} is available (you have {}); update with: brew upgrade simgit",
+            "room {LATEST} is available (you have {}); update with: brew upgrade room",
             env!("CARGO_PKG_VERSION")
         )),
         "{after}"

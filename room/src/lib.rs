@@ -7,11 +7,11 @@
 //!
 //! This crate is the library under the `room` command line, whose layer is
 //! the `cli` module behind the default `cli` feature. To link the library
-//! alone:
+//! alone (the package is published as `roomtree`; code still says `room`):
 //!
 //! ```toml
 //! [dependencies]
-//! room = { version = "0.6", default-features = false }
+//! roomtree = { version = "0.6", default-features = false }
 //! ```
 //!
 //! One disposable worktree for one job:

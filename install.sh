@@ -1,13 +1,13 @@
 #!/bin/sh
-# simgit installer: fetch verified prebuilt `simgit` and `sg` binaries from
-# GitHub Releases.
+# room installer: fetch the verified prebuilt `room` binary, and `simgit`,
+# its name before the rename, as an alias, from GitHub Releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/abendrothj/simgit/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/abendrothj/room/main/install.sh | sh
 #
-# Environment:
-#   SIMGIT_VERSION      release to install, vX.Y.Z or X.Y.Z (default: latest)
-#   SIMGIT_INSTALL_DIR  install directory (default: ~/.local/bin)
-#   SIMGIT_REQUIRE_SIGNATURE  refuse to install without minisign to check
+# Environment (each also read under its old SIMGIT_ name):
+#   ROOM_VERSION        release to install, vX.Y.Z or X.Y.Z (default: latest)
+#   ROOM_INSTALL_DIR    install directory (default: ~/.local/bin)
+#   ROOM_REQUIRE_SIGNATURE  refuse to install without minisign to check
 #                       the release signature (default: check it when
 #                       minisign is installed, else the checksum only)
 #
@@ -16,14 +16,15 @@
 
 set -eu
 
-REPO="abendrothj/simgit"
+REPO="abendrothj/room"
 # The key every release's SHA256SUMS is signed with (room/minisign.pub).
 PUBLIC_KEY='RWTT6Elk+LYVr8TQtSOys9pS3bchCSi2iMkZCe+CkHLywqsls/rQxiNB'
-VERSION="${SIMGIT_VERSION:-}"
-INSTALL_DIR="${SIMGIT_INSTALL_DIR:-$HOME/.local/bin}"
+VERSION="${ROOM_VERSION:-${SIMGIT_VERSION:-}}"
+INSTALL_DIR="${ROOM_INSTALL_DIR:-${SIMGIT_INSTALL_DIR:-$HOME/.local/bin}}"
+REQUIRE_SIGNATURE="${ROOM_REQUIRE_SIGNATURE:-${SIMGIT_REQUIRE_SIGNATURE:-}}"
 
 die() {
-	printf 'simgit: %s\n' "$1" >&2
+	printf 'room: %s\n' "$1" >&2
 	exit 1
 }
 
@@ -38,7 +39,7 @@ if [ -n "$VERSION" ]; then
 	case "$patch" in
 	"" | *.*) number= ;;
 	esac
-	[ -n "$number" ] || die "SIMGIT_VERSION must look like v1.2.3, got: $VERSION"
+	[ -n "$number" ] || die "ROOM_VERSION must look like v1.2.3, got: $VERSION"
 	VERSION="v$number"
 fi
 
@@ -61,14 +62,14 @@ Linux)
 	esac
 	;;
 MINGW* | MSYS* | CYGWIN* | Windows_NT)
-	die "Windows is not supported (NTFS lacks the reflink primitive simgit needs); run simgit under WSL on btrfs/xfs, or use plain git worktree"
+	die "Windows is not supported (NTFS lacks the reflink primitive room needs); run room under WSL on btrfs/xfs, or use plain git worktree"
 	;;
 *)
 	die "unsupported operating system: $os"
 	;;
 esac
 
-asset="sg-${target}.tar.gz"
+asset="room-${target}.tar.gz"
 if [ -n "$VERSION" ]; then
 	release_url="https://github.com/${REPO}/releases/download/${VERSION}"
 else
@@ -85,22 +86,22 @@ else
 	die "need curl or wget to download $url"
 fi
 
-if ! command -v minisign >/dev/null 2>&1 && [ -n "${SIMGIT_REQUIRE_SIGNATURE:-}" ]; then
-	die "SIMGIT_REQUIRE_SIGNATURE is set but minisign is not installed"
+if ! command -v minisign >/dev/null 2>&1 && [ -n "$REQUIRE_SIGNATURE" ]; then
+	die "ROOM_REQUIRE_SIGNATURE is set but minisign is not installed"
 fi
 
 tmp="$(mktemp -d)"
-stage_simgit=
-stage_sg=
+stage_room=
+stage_alias=
 cleanup() {
 	rm -rf "$tmp"
-	[ -z "$stage_simgit" ] || rm -f "$stage_simgit"
-	[ -z "$stage_sg" ] || rm -f "$stage_sg"
+	[ -z "$stage_room" ] || rm -f "$stage_room"
+	[ -z "$stage_alias" ] || rm -f "$stage_alias"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-printf 'simgit: downloading %s\n' "$url"
+printf 'room: downloading %s\n' "$url"
 fetch "$sums_url" "$tmp/SHA256SUMS" ||
 	die "could not download checksum manifest: $sums_url"
 # With minisign installed, the checksums count only once the release key's
@@ -111,7 +112,7 @@ if command -v minisign >/dev/null 2>&1; then
 	minisign -V -P "$PUBLIC_KEY" -m "$tmp/SHA256SUMS" >/dev/null 2>&1 ||
 		die "SHA256SUMS does not match the release signature; refusing to install"
 else
-	printf 'simgit: minisign not found; verified the checksum only\n'
+	printf 'room: minisign not found; verified the checksum only\n'
 fi
 fetch "$url" "$tmp/$asset" || die "download failed: $url"
 
@@ -170,66 +171,66 @@ esac
 
 tar xzf "$tmp/$asset" -C "$tmp" || die "could not extract $asset"
 
-archive_dir="$tmp/sg-${target}"
-canonical="$archive_dir/simgit"
-alias="$archive_dir/sg"
+archive_dir="$tmp/room-${target}"
+canonical="$archive_dir/room"
+alias="$archive_dir/simgit"
 [ -f "$canonical" ] ||
-	die "release archive did not contain sg-${target}/simgit"
-[ -f "$alias" ] || die "release archive did not contain sg-${target}/sg"
+	die "release archive did not contain room-${target}/room"
+[ -f "$alias" ] || die "release archive did not contain room-${target}/simgit"
 cmp -s "$canonical" "$alias" ||
-	die "release archive contained non-equivalent simgit and sg binaries"
+	die "release archive contained non-equivalent room and simgit binaries"
 
 mkdir -p "$INSTALL_DIR" || die "could not create $INSTALL_DIR"
-stage_simgit="$(mktemp "$INSTALL_DIR/.simgit.XXXXXX")" ||
+stage_room="$(mktemp "$INSTALL_DIR/.room.XXXXXX")" ||
+	die "could not stage room in $INSTALL_DIR"
+stage_alias="$(mktemp "$INSTALL_DIR/.simgit.XXXXXX")" ||
 	die "could not stage simgit in $INSTALL_DIR"
-stage_sg="$(mktemp "$INSTALL_DIR/.sg.XXXXXX")" ||
-	die "could not stage sg in $INSTALL_DIR"
-cp "$canonical" "$stage_simgit" || die "could not stage simgit"
-cp "$canonical" "$stage_sg" || die "could not stage sg"
-chmod 755 "$stage_simgit" "$stage_sg" || die "could not make binaries executable"
+cp "$canonical" "$stage_room" || die "could not stage room"
+cp "$canonical" "$stage_alias" || die "could not stage simgit"
+chmod 755 "$stage_room" "$stage_alias" || die "could not make binaries executable"
 
-staged_version="$("$stage_simgit" --version 2>/dev/null)" ||
-	die "downloaded simgit failed its version check"
+staged_version="$("$stage_room" --version 2>/dev/null)" ||
+	die "downloaded room failed its version check"
 case "$staged_version" in
-simgit\ *) ;;
+room\ *) ;;
 *) die "downloaded canonical binary reported an unexpected identity" ;;
 esac
-if [ -n "$VERSION" ] && [ "$staged_version" != "simgit ${VERSION#v}" ]; then
-	die "downloaded simgit version $staged_version does not match requested $VERSION"
+if [ -n "$VERSION" ] && [ "$staged_version" != "room ${VERSION#v}" ]; then
+	die "downloaded room version $staged_version does not match requested $VERSION"
 fi
 
 # Stage in the destination directory, then rename each executable into place.
 # Existing processes retain their open executable while the aliases are updated.
-mv -f "$stage_sg" "$INSTALL_DIR/sg" ||
-	die "could not install sg into $INSTALL_DIR"
-stage_sg=
-mv -f "$stage_simgit" "$INSTALL_DIR/simgit" ||
+mv -f "$stage_alias" "$INSTALL_DIR/simgit" ||
 	die "could not install simgit into $INSTALL_DIR"
-stage_simgit=
+stage_alias=
+mv -f "$stage_room" "$INSTALL_DIR/room" ||
+	die "could not install room into $INSTALL_DIR"
+stage_room=
 
-installed="$("$INSTALL_DIR/simgit" --version 2>/dev/null)" ||
-	die "installed simgit failed its version check"
+installed="$("$INSTALL_DIR/room" --version 2>/dev/null)" ||
+	die "installed room failed its version check"
 case "$installed" in
-simgit\ *) ;;
+room\ *) ;;
 *) die "installed canonical binary reported an unexpected identity" ;;
 esac
-printf 'simgit: installed %s to %s (with sg alias)\n' "$installed" "$INSTALL_DIR"
+printf 'room: installed %s to %s (with the simgit alias)\n' "$installed" "$INSTALL_DIR"
 
 case ":${PATH:-}:" in
 *":$INSTALL_DIR:"*) ;;
 *)
-	printf 'simgit: %s is not on PATH; add it with:\n  export PATH="%s:$PATH"\n' \
+	printf 'room: %s is not on PATH; add it with:\n  export PATH="%s:$PATH"\n' \
 		"$INSTALL_DIR" "$INSTALL_DIR"
 	;;
 esac
 
-# The hint matters only where clones are not copy-on-write, so ask simgit's own
+# The hint matters only where clones are not copy-on-write, so ask room's own
 # probe about the install filesystem, which is usually the one holding $HOME.
 if [ "$os" = Linux ] && ! command -v fuse-overlayfs >/dev/null 2>&1; then
-	case "$(cd "$INSTALL_DIR" && "$INSTALL_DIR/simgit" --json doctor 2>/dev/null)" in
+	case "$(cd "$INSTALL_DIR" && "$INSTALL_DIR/room" --json doctor 2>/dev/null)" in
 	*'"cow_supported": true'*) ;;
 	*)
-		printf 'simgit: fuse-overlayfs not found — on a non-reflink filesystem (ext4) simgit falls back to a plain checkout.\n         Install it (e.g. apt-get install fuse-overlayfs) to keep the copy-on-write path.\n'
+		printf 'room: fuse-overlayfs not found — on a non-reflink filesystem (ext4) room falls back to a plain checkout.\n         Install it (e.g. apt-get install fuse-overlayfs) to keep the copy-on-write path.\n'
 		;;
 	esac
 fi
