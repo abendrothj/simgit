@@ -2,7 +2,7 @@ name: Release
 
 # On every version tag, build `simgit` for the common targets and publish
 # sg-<target>.tar.gz archives containing both the canonical `simgit` executable
-# and its `sg` alias. The archive layout matches sg/Cargo.toml's cargo-binstall
+# and its `sg` alias. The archive layout matches room/Cargo.toml's cargo-binstall
 # metadata.
 
 on:
@@ -163,7 +163,7 @@ jobs:
             > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 4
       # Every simgit since 0.5.0 trusts only this key, so a release that
-      # cannot be signed with it, or verified by sg/minisign.pub, stops here.
+      # cannot be signed with it, or verified by room/minisign.pub, stops here.
       - name: Sign the checksum manifest
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -174,7 +174,7 @@ jobs:
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
           minisign -S -s "$key" -m dist/SHA256SUMS -t "simgit $GITHUB_REF_NAME"
           rm -f "$key"
-          minisign -V -p sg/minisign.pub -m dist/SHA256SUMS
+          minisign -V -p room/minisign.pub -m dist/SHA256SUMS
       # Stage everything on a draft and check what GitHub now serves before
       # anyone can see it; only then publish.
       - name: Stage the release as a draft
@@ -206,7 +206,7 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --dir "$staged"
           cd "$staged"
           test "$(find . -type f | wc -l)" -eq 6
-          minisign -V -p "$GITHUB_WORKSPACE/sg/minisign.pub" -m SHA256SUMS
+          minisign -V -p "$GITHUB_WORKSPACE/room/minisign.pub" -m SHA256SUMS
           sha256sum -c SHA256SUMS
       - name: Publish the release
         env:

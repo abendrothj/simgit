@@ -17,7 +17,7 @@
 set -eu
 
 REPO="abendrothj/simgit"
-# The key every release's SHA256SUMS is signed with (sg/minisign.pub).
+# The key every release's SHA256SUMS is signed with (room/minisign.pub).
 PUBLIC_KEY='RWTT6Elk+LYVr8TQtSOys9pS3bchCSi2iMkZCe+CkHLywqsls/rQxiNB'
 VERSION="${SIMGIT_VERSION:-}"
 INSTALL_DIR="${SIMGIT_INSTALL_DIR:-$HOME/.local/bin}"

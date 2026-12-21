@@ -44,8 +44,8 @@ jobs:
           printf '%064d  sg-x86_64-unknown-linux-gnu.tar.gz\n' 0 > SHA256SUMS
           minisign -S -s throwaway.key -m SHA256SUMS -t "simgit test"
           minisign -V -p throwaway.pub -m SHA256SUMS
-          test "$(wc -l < "$GITHUB_WORKSPACE/sg/minisign.pub")" -eq 2
-          sed -n 2p "$GITHUB_WORKSPACE/sg/minisign.pub" | grep -Eq '^RW[A-Za-z0-9+/]{54}$'
+          test "$(wc -l < "$GITHUB_WORKSPACE/room/minisign.pub")" -eq 2
+          sed -n 2p "$GITHUB_WORKSPACE/room/minisign.pub" | grep -Eq '^RW[A-Za-z0-9+/]{54}$'
 
   test:
     strategy:

@@ -20,7 +20,7 @@ You'll need:
 
 ```
 simgit/
-├── sg/               the CLI — `simgit doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`
+├── room/             the CLI — `simgit doctor|add|list|remove|run|unlock|gc|prune|repair|hook|update`
 │   ├── src/lib.rs                 the library's front page and public exports
 │   ├── src/bin/simgit.rs          canonical binary — one-line wrapper
 │   ├── src/bin/sg.rs              `sg` alias — same code, one-line wrapper
@@ -50,13 +50,13 @@ simgit is a small CLI that creates real Git linked worktrees populated via
 filesystem copy-on-write. It has no daemon and no runtime services — each
 invocation shells out to `git` and, where supported, populates the working tree
 via `clonefile`/reflink or a `fuse-overlayfs` mount from a cached baseline. Each
-operation lives in its own module under the library, `sg/src/worktree/`, and
-the command line in `sg/src/cli/` only parses, calls it and prints;
+operation lives in its own module under the library, `room/src/worktree/`, and
+the command line in `room/src/cli/` only parses, calls it and prints;
 filesystem-specific CoW baseline and overlay recovery logic lives in the
 adjacent backend modules.
 
 `simgit run` is a single flat verb — there is no nested `worktree` namespace.
-`sg/src/cli/launch.rs` handles workspace selection and child
+`room/src/cli/launch.rs` handles workspace selection and child
 execution; it never stores a preferred harness. Omitting the branch opens a
 terminal-only picker; scripts must pass a branch and `--` before the command.
 New workspaces are persistent; disposable runs opt in with `--ephemeral`. `gc`
@@ -69,9 +69,9 @@ live owner is to stop that process. Which locks it clears and which it refuses
 are in [the reference](docs/reference.md#run-locks-and-recovery).
 
 Allocation is guarded by locks that need no recovery verb. `PathClaim` and
-`BranchClaim` in `sg/src/worktree/locks.rs` let one allocation at a
+`BranchClaim` in `room/src/worktree/locks.rs` let one allocation at a
 time hold a destination path or a branch, and `BaselineCacheLock` in
-`sg/src/worktree/cow.rs` is held shared by an allocation while it uses
+`room/src/worktree/cow.rs` is held shared by an allocation while it uses
 a baseline and taken exclusively, without waiting, by `prune` to drop one. The
 branch claim and the cache lock are OS file locks that die with their process;
 new locks should follow that pattern or fail fast, never block indefinitely.
@@ -129,7 +129,7 @@ Published as `simgit-cli` on crates.io. The crate ships two binaries: `simgit`
 
 Releases are signed. The release workflow signs `SHA256SUMS` with the
 minisign secret key in the Actions secret `MINISIGN_SECRET_KEY`, and refuses
-to publish unless the signature verifies against `sg/minisign.pub`, the key
+to publish unless the signature verifies against `room/minisign.pub`, the key
 every simgit since 0.5.0 trusts. Keep an offline backup of the secret key:
 without it no installed simgit can verify a new release, and every
 `simgit update` user must reinstall by hand. To change keys, first release a

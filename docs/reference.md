@@ -671,7 +671,7 @@ file it names is replaced.
 A newer release is trusted only once every check passes:
 
 1. `SHA256SUMS` verifies against `SHA256SUMS.minisig` with the release key
-   (`sg/minisign.pub`, built into the binary).
+   (`room/minisign.pub`, built into the binary).
 2. The platform's `sg-<target>.tar.gz` matches its `SHA256SUMS` record.
 3. The archive's `simgit` and `sg` are identical, and report
    `simgit <latest>` when run with `--version`.
@@ -721,7 +721,7 @@ it refuse to install without the signature check.
 
 ```text
 simgit/
-├── sg/                 the library and the CLI (`simgit`; `sg` is the short alias)
+├── room/               the library and the CLI (`simgit`; `sg` is the short alias)
 │   ├── src/worktree/               the library: one module per operation, repo
 │   │                               discovery, CoW, overlay
 │   └── src/cli/                    the command line over it

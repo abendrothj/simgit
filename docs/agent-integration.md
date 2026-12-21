@@ -533,7 +533,7 @@ here.
 A Rust harness can link simgit instead of running the executable. The crate
 `simgit-cli` is also the library `simgit`; with `default-features = false` it
 has typed results and none of the command line, terminal or self-update code.
-Its documentation is the crate's front page (`sg/src/lib.rs`). It is the code
+Its documentation is the crate's front page (`room/src/lib.rs`). It is the code
 the executable runs, so this document's policy holds unchanged: allocate
 outside the source repository, never discard work without the operator's
 authority, and keep what safe cleanup refuses.

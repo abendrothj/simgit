@@ -441,7 +441,7 @@ fn installer_key_matches_the_release_key() {
     let release_key = release_key.lines().nth(1).unwrap();
     assert!(
         installer.contains(&format!("PUBLIC_KEY='{release_key}'")),
-        "install.sh does not carry sg/minisign.pub's key"
+        "install.sh does not carry room/minisign.pub's key"
     );
 }
 

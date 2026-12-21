@@ -26,29 +26,29 @@ Linux and in CI; do not treat them as gates on macOS.
 
 ### Where the code lives
 
-- The crate is a library (`sg/src/lib.rs`, crate name `simgit`) with the
-  command-line layer in `sg/src/cli/`, behind the default `cli` feature. The
+- The crate is a library (`room/src/lib.rs`, crate name `simgit`) with the
+  command-line layer in `room/src/cli/`, behind the default `cli` feature. The
   library holds every operation on repositories, worktrees, baselines and
   locks; the layer holds argument parsing, output, the picker, child
   processes, harness adapters and `update`.
-- `sg/src/cli/mod.rs` defines the CLI surface and exposes `pub fn run_cli`;
+- `room/src/cli/mod.rs` defines the CLI surface and exposes `pub fn run_cli`;
   `args.rs` holds the arguments of the commands whose work is in the library.
-  `sg/src/bin/simgit.rs` and `sg/src/bin/sg.rs` are one-line wrappers around
+  `room/src/bin/simgit.rs` and `room/src/bin/sg.rs` are one-line wrappers around
   it. `simgit` is the canonical executable name; `sg` is an equivalent alias
   built from the same code. Use `simgit` in docs and examples.
-- Each command's work lives in its own module under `sg/src/worktree/`:
+- Each command's work lives in its own module under `room/src/worktree/`:
   `add.rs`, `remove.rs`, `registry.rs` (`list` and target lookup),
   `reuse.rs` (`reuse_or_add`, run's workspaces), `maintenance.rs` (`gc`,
   `prune`, `repair`), `locks.rs` (`lock`, `unlock`), `fetch.rs` (pull request
   fetches) and `doctor.rs`. `repo.rs` holds
   repository discovery and the `git` helpers, `mod.rs` the shared types, and
   `{cow,overlay,index}.rs` the backends.
-- `run`'s launcher and picker live in `sg/src/cli/launch.rs`, and `simgit
-  hook` (the Claude Code adapter) in `sg/src/cli/hook.rs`.
-- `update` and its notice live in `sg/src/cli/update/`: `mod.rs` (the
+- `run`'s launcher and picker live in `room/src/cli/launch.rs`, and `simgit
+  hook` (the Claude Code adapter) in `room/src/cli/hook.rs`.
+- `update` and its notice live in `room/src/cli/update/`: `mod.rs` (the
   command), `release.rs` (versions, checksums, signatures) and `notice.rs`.
 - Unit tests sit at the bottom of the file they test; their shared fixtures
-  are in `sg/src/worktree/test_support.rs`.
+  are in `room/src/worktree/test_support.rs`.
 
 ### Command surface invariants
 
@@ -131,7 +131,7 @@ Linux and in CI; do not treat them as gates on macOS.
   detached worktree `--commit` refuses before committing, naming
   `git switch -c` first, since its commit would be one no ref reaches.
 - `update` replaces only a binary simgit installed (never Homebrew's or
-  cargo's), and only after the release's signature against `sg/minisign.pub`,
+  cargo's), and only after the release's signature against `room/minisign.pub`,
   its checksum and its own `--version` all agree; `update --check` changes
   nothing. The update notice never appears under `--json`, `run`, `update`
   or a worktree hook, under `CI`, or when stderr is not a terminal; the
