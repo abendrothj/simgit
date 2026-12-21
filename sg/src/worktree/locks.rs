@@ -273,7 +273,7 @@ impl WorktreeLock {
                 // one held by a command whose pid is unknown.
                 let holder = holder_at(repo, &path)?.unwrap_or(LockHolder::Simgit {
                     pid: None,
-                    alive: true,
+                    alive: false,
                 });
                 let refusal = Refusal::Locked {
                     path: target.to_path_buf(),
