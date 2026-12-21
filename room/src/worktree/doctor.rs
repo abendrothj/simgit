@@ -225,7 +225,7 @@ mod tests {
         Ok(())
     }
 
-    /// A newer simgit may lay its state out differently: `doctor` reports the
+    /// A newer version may lay its state out differently: `doctor` reports the
     /// format without reading or writing the layout it does not know.
     #[test]
     fn doctor_reports_a_newer_format_without_touching_its_state() -> Result<()> {

@@ -360,7 +360,7 @@ fn create_prints_exactly_one_path() {
 }
 
 /// The hook runs wherever Claude Code starts it, so a relative
-/// `SIMGIT_WORKTREE_ROOT` names a directory from the project's main checkout.
+/// `ROOM_WORKTREE_ROOT` names a directory from the project's main checkout.
 #[test]
 fn create_reads_a_relative_worktree_root_from_the_main_checkout() {
     let fixture = HookFixture::new();
@@ -369,7 +369,7 @@ fn create_reads_a_relative_worktree_root_from_the_main_checkout() {
         &[],
         &[],
         &create_payload("s1", &fixture.repo).to_string(),
-        &[("SIMGIT_WORKTREE_ROOT", std::ffi::OsStr::new("agents"))],
+        &[("ROOM_WORKTREE_ROOT", std::ffi::OsStr::new("agents"))],
     );
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);

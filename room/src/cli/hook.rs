@@ -9,7 +9,7 @@ use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry
 use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
 use crate::worktree::repo::{
     canonical_path, check_format, default_worktree_path, discover_repo, git_failure,
-    git_output_common, legacy_worktree_path, safe_path_component,
+    git_output_common, legacy_worktree_path, safe_path_component, setting,
 };
 use crate::worktree::reuse::{resolve_registered, Resolved};
 use crate::worktree::{BranchOrigin, Kept, Outcome, Repo, RepoContext, ReuseOptions, Step};
@@ -233,7 +233,7 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     let options = ReuseOptions {
         // Only for a new worktree, which the library would place from the
         // process's directory; a registered one stays where it is.
-        path: registered.is_none().then(|| home.clone()),
+        path: registered.is_none().then(|| homes[0].clone()),
         base,
         ..ReuseOptions::default()
     };
@@ -274,11 +274,11 @@ fn registered_at(repo: &RepoContext, path: &Path) -> Result<Option<WorktreeEntry
 }
 
 /// Where `WorktreeCreate` allocates `branch`: `create_worktree`'s default path,
-/// except that a relative `SIMGIT_WORKTREE_ROOT` names a directory from the
+/// except that a relative `ROOM_WORKTREE_ROOT` names a directory from the
 /// main checkout, not from wherever Claude Code started the hook.
 fn allocation_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
-    let path = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
-        Some(root) if !root.is_empty() && Path::new(&root).is_relative() => repo
+    let path = match setting("WORKTREE_ROOT") {
+        Some((_, root)) if !root.is_empty() && Path::new(&root).is_relative() => repo
             .main_worktree
             .join(root)
             .join(safe_path_component(branch)),

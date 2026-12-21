@@ -868,7 +868,7 @@ mod tests {
         let (_, holder) = lock_holder(&repo, &target)?;
         assert_eq!(
             holder,
-            Some(LockHolder::Simgit {
+            Some(LockHolder::Room {
                 pid: None,
                 alive: false
             })

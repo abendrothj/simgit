@@ -106,7 +106,7 @@ pub(crate) fn isolate_git_config() {
         // these tests delete worktrees by hand, which a live mount refuses.
         // tests/overlay_integration.sh covers the overlay backend.
         if super::overlay::supported() {
-            std::env::set_var("SIMGIT_POPULATE", "checkout");
+            std::env::set_var("ROOM_POPULATE", "checkout");
         }
     });
 }
