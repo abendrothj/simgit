@@ -377,30 +377,38 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// Whether `branch` holds a commit that no other ref reaches.
-///
-/// `--single-worktree` keeps `--all` from counting every worktree's `HEAD`:
-/// the worktree being removed has the branch checked out, so its own `HEAD`
-/// would make every commit look reached. The main checkout is the working
-/// directory, so its `HEAD` still counts.
+/// Whether `branch` holds a commit that no other ref reaches: whether no ref
+/// but the branch contains its tip. A symbolic ref to the branch (or to such a
+/// ref) is the branch again and reaches nothing more. Worktrees' `HEAD`s are
+/// not refs, so a detached `HEAD` alone never counts as reaching it.
 fn holds_unreached_commits(repo: &RepoContext, branch: &str) -> Result<bool> {
     let branch_ref = format!("refs/heads/{branch}");
-    let exclude = format!("--exclude={branch_ref}");
     let output = git_output_common(
         repo,
         [
-            "rev-list",
-            "--single-worktree",
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "--contains",
             &branch_ref,
-            "--not",
-            &exclude,
-            "--all",
         ],
     )?;
     if !output.status.success() {
         return Err(git_failure("look for unreached commits", &output));
     }
-    Ok(!output.stdout.is_empty())
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let refs: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| line.split_once('\0'))
+        .collect();
+    // The branch and the symbolic refs that lead to it, however indirectly.
+    let mut same = vec![branch_ref.as_str()];
+    while let Some(&(name, _)) = refs
+        .iter()
+        .find(|(name, target)| !same.contains(name) && same.contains(target))
+    {
+        same.push(name);
+    }
+    Ok(refs.iter().all(|(name, _)| same.contains(name)))
 }
 
 /// The commit `branch` points at, or `None` when there is no such branch.
@@ -719,6 +727,19 @@ mod tests {
         assert!(!holds_unreached_commits(&repo, "simgit/u").expect("check"));
         git(&linked, &["commit", "-q", "--allow-empty", "-m", "work"]);
         assert!(holds_unreached_commits(&repo, "simgit/u").expect("check"));
+        // A symbolic ref to the branch, or to such a ref, is the branch again:
+        // it reaches nothing the branch does not.
+        git(
+            &main,
+            &["symbolic-ref", "refs/heads/alias", "refs/heads/simgit/u"],
+        );
+        git(
+            &main,
+            &["symbolic-ref", "refs/heads/alias2", "refs/heads/alias"],
+        );
+        assert!(holds_unreached_commits(&repo, "simgit/u").expect("check"));
+        git(&main, &["branch", "copy", "simgit/u"]);
+        assert!(!holds_unreached_commits(&repo, "simgit/u").expect("check"));
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
 }

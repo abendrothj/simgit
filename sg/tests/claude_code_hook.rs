@@ -1922,11 +1922,11 @@ fn remove_never_drops_a_branch_whose_tip_moved_after_the_check() {
     let env = git_wrapper(
         &fixture,
         &format!(
-            "if [ \"$2\" = rev-list ]; then\n\
+            "case \"$*\" in *--contains*)\n\
                \"$SIMGIT_TEST_REAL_GIT\" \"$@\"; status=$?\n\
                \"$SIMGIT_TEST_REAL_GIT\" \"$1\" update-ref refs/heads/simgit/r12 {moved}\n\
-               exit $status\n\
-             fi\n",
+               exit $status ;;\n\
+             esac\n",
             moved = moved.trim(),
         ),
     );
