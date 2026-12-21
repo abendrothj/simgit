@@ -1,6 +1,6 @@
 //! `add`: allocating a worktree and populating it.
 
-use super::error::{Error, Refusal, Refused};
+use super::error::{also_failed, Error, Problem, Refusal, Refused};
 use super::locks::{
     allocation_lock_reason, read_lock, remove_read_lock, worktree_lock_path, BranchClaim,
     PathClaim, RegistryLock,
@@ -13,7 +13,7 @@ use super::repo::{
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
     resolve_commit, run_command, run_git_at, utf8_path,
 };
-use super::{cow, index, overlay, shell_quote, Mode, Repo, RepoContext};
+use super::{cow, index, overlay, Mode, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -239,9 +239,11 @@ pub(crate) fn create_worktree(
             let teardown = release_allocation_lock(repo, &target)
                 .and_then(|()| teardown_worktree(repo, &target, true));
             if let Err(teardown) = teardown {
-                return Err(error.context(format!(
-                    "cleanup after ephemeral marker failure: {teardown:#}"
-                )));
+                return Err(also_failed(
+                    error,
+                    "cleanup after ephemeral marker failure: ",
+                    teardown,
+                ));
             }
             if kind == WorktreeKind::NewBranch {
                 // This call created the branch and still holds its claim, so
@@ -254,7 +256,7 @@ pub(crate) fn create_worktree(
                     None => Err(anyhow::anyhow!("new branch has no reference")),
                 };
                 if let Err(delete) = deleted {
-                    error = error.context(format!("delete the new branch: {delete:#}"));
+                    error = also_failed(error, "delete the new branch: ", delete);
                 }
             }
             return Err(error);
@@ -265,7 +267,7 @@ pub(crate) fn create_worktree(
     if let Err(error) = run_post_checkout_hook(&target) {
         return Err(match release_allocation_lock(repo, &target) {
             Ok(()) => error,
-            Err(unlock) => error.context(format!("{unlock:#}")),
+            Err(unlock) => also_failed(error, "", unlock),
         });
     }
     let warnings = inside_repository(repo, &target).into_iter().collect();
@@ -293,11 +295,7 @@ pub(crate) fn check_creation_args(options: &AddOptions) -> Result<()> {
 
 pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: Mode) -> Result<()> {
     if !sparse.is_empty() && mode == Mode::Overlay {
-        bail!(
-            "--sparse is not supported by the fuse-overlayfs backend: the lower \
-             layer is the whole baseline, so nothing is saved by narrowing the \
-             view. Use SIMGIT_POPULATE=reflink or =checkout."
-        );
+        return Err(Problem::SparseOverlay.into());
     }
     Ok(())
 }
@@ -341,7 +339,7 @@ pub(crate) fn select_populate_mode(
             }
             "checkout" | "git-checkout" => {
                 if require_cow {
-                    bail!("SIMGIT_POPULATE=checkout conflicts with --require-cow");
+                    return Err(Problem::CheckoutWithoutCow.into());
                 }
                 Ok(Mode::GitCheckout)
             }
@@ -455,15 +453,18 @@ pub(crate) fn release_allocation_lock(repo: &RepoContext, target: &Path) -> Resu
             Some(_) => bail!("{} is now locked by something else", target.display()),
         }
     })()
-    .with_context(|| still_locked(target))
+    .map_err(|cause| still_locked(target, String::new(), cause))
 }
 
-/// How to clear the allocation lock a failed allocation keeps.
-pub(super) fn still_locked(target: &Path) -> String {
-    format!(
-        "the worktree is still locked; release it with: simgit unlock {}",
-        shell_quote(target)
-    )
+/// The failure `cause` of an allocation that keeps its lock on `target`, led
+/// by `context`, which ends in its own separator.
+pub(super) fn still_locked(target: &Path, context: String, cause: anyhow::Error) -> anyhow::Error {
+    Problem::StillLocked {
+        path: target.to_path_buf(),
+        context,
+        cause,
+    }
+    .into()
 }
 
 /// Register and populate a worktree by cloning the baseline. On success the
@@ -512,7 +513,8 @@ pub(super) fn allocate_cow_worktree(
 fn populate_sparse_cow_worktree(target: &Path, baseline: &Path, sparse: &[String]) -> Result<()> {
     for directory in sparse {
         if !baseline.join(directory).is_dir() {
-            bail!("--sparse {directory} is not a directory in this commit");
+            let directory = directory.clone();
+            return Err(Problem::SparseNotADirectory { directory }.into());
         }
     }
     configure_sparse(target, sparse)?;
@@ -603,11 +605,12 @@ fn validate_sparse(sparse: &[String]) -> Result<Vec<String>> {
     for entry in sparse {
         let trimmed = entry.trim().trim_end_matches('/');
         if trimmed.is_empty() {
-            bail!("--sparse needs a directory inside the repository");
+            return Err(Problem::SparseEmpty.into());
         }
         let path = Path::new(trimmed);
         if path.is_absolute() || path.components().any(|part| part.as_os_str() == "..") {
-            bail!("--sparse {entry} must be a path inside the repository");
+            let entry = entry.clone();
+            return Err(Problem::SparseOutside { entry }.into());
         }
         if clean
             .iter()
@@ -941,18 +944,20 @@ fn allocate_overlay_worktree(
     // As in `rolled_back`, the population failure stays the cause.
     if let Err(error) = populate {
         if let Err(unmount) = overlay::unmount(target) {
-            return Err(error.context(format!(
-                "detach failed overlay: {unmount:#}; workspace retained for recovery; {}",
-                still_locked(target)
-            )));
+            return Err(still_locked(
+                target,
+                format!("detach failed overlay: {unmount:#}; workspace retained for recovery; "),
+                error,
+            ));
         }
         // Restore Git's link before asking Git to remove its registration.
         if !target.join(".git").exists() && upper.join(".git").exists() {
             if let Err(restore) = fs::rename(upper.join(".git"), target.join(".git")) {
-                return Err(error.context(format!(
-                    "restore the gitlink of a failed overlay: {restore}; {}",
-                    still_locked(target)
-                )));
+                return Err(still_locked(
+                    target,
+                    format!("restore the gitlink of a failed overlay: {restore}; "),
+                    error,
+                ));
             }
         }
         let error = rolled_back(repo, target, branch, kind == WorktreeKind::NewBranch, error);
@@ -1011,7 +1016,7 @@ fn rolled_back(
 ) -> anyhow::Error {
     match rollback_created_worktree(repo, target, branch, new_branch) {
         Ok(()) => error,
-        Err(rollback) => error.context(format!("{rollback:#}")),
+        Err(rollback) => also_failed(error, "", rollback),
     }
 }
 

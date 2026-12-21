@@ -321,13 +321,8 @@ impl WorktreeLock {
             fs::write(&pending, lock_contents()).and_then(|()| fs::rename(&pending, &path));
         if let Err(error) = renamed {
             let _ = fs::remove_file(&pending);
-            return Err(error).with_context(|| {
-                format!(
-                    "lock workspace at {}\n{}",
-                    path.display(),
-                    still_locked(target)
-                )
-            });
+            let context = format!("lock workspace at {}\n", path.display());
+            return Err(still_locked(target, context, error.into()));
         }
         Ok(Self { path: Some(path) })
     }

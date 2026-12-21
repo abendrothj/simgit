@@ -2,7 +2,7 @@
 //! way forward for whoever reads it — a flag for the CLI's user, a whole
 //! command for the user of a hook, whose worktrees lie outside the repository.
 
-use crate::worktree::error::Refused;
+use crate::worktree::error::{AlsoFailed, Problem, Refused};
 use crate::worktree::{shell_quote, Error, LockHolder, Refusal, Step, Warning};
 use std::path::Path;
 
@@ -23,12 +23,52 @@ pub(crate) fn links(error: &anyhow::Error, wording: Wording) -> Vec<String> {
             if let Some(error) = cause.downcast_ref::<Error>() {
                 return links(error.inner(), wording);
             }
+            if let Some(also) = cause.downcast_ref::<AlsoFailed>() {
+                let failure = links(&also.failure, wording).join(": ");
+                return vec![format!("{}{failure}", also.context)];
+            }
+            if let Some(problem) = cause.downcast_ref::<Problem>() {
+                return vec![problem_worded(problem)];
+            }
             vec![match cause.downcast_ref::<Refused>() {
                 Some(refused) => worded(refused, wording),
                 None => cause.to_string(),
             }]
         })
         .collect()
+}
+
+/// `problem` with the flag or simgit command that helps, as the CLI and the
+/// hook printed it before the library named neither.
+fn problem_worded(problem: &Problem) -> String {
+    match problem {
+        Problem::SparseOverlay => "--sparse is not supported by the fuse-overlayfs backend: the \
+                                   lower layer is the whole baseline, so nothing is saved by \
+                                   narrowing the view. Use SIMGIT_POPULATE=reflink or =checkout."
+            .to_owned(),
+        Problem::CheckoutWithoutCow => {
+            "SIMGIT_POPULATE=checkout conflicts with --require-cow".to_owned()
+        }
+        Problem::SparseNotADirectory { directory } => {
+            format!("--sparse {directory} is not a directory in this commit")
+        }
+        Problem::SparseEmpty => "--sparse needs a directory inside the repository".to_owned(),
+        Problem::SparseOutside { entry } => {
+            format!("--sparse {entry} must be a path inside the repository")
+        }
+        Problem::BaselineIncomplete { path } => format!(
+            "cached baseline {} is incomplete; run `simgit prune --all`",
+            path.display()
+        ),
+        Problem::NoWorktreeRoot { home } => format!(
+            "{} has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
+            home.display()
+        ),
+        Problem::StillLocked { path, context, .. } => format!(
+            "{context}the worktree is still locked; release it with: simgit unlock {}",
+            shell_quote(path)
+        ),
+    }
 }
 
 /// `warning` as printed, with the way to avoid it.
@@ -541,5 +581,96 @@ mod tests {
         for (refusal, text) in pinned {
             assert_eq!(both(refusal), (text.to_owned(), text.to_owned()));
         }
+    }
+
+    #[test]
+    fn problems_name_the_flag_or_command_that_helps() {
+        use crate::worktree::error::Problem;
+        let pinned = [
+            (
+                Problem::SparseOverlay,
+                "--sparse is not supported by the fuse-overlayfs backend: the lower \
+                 layer is the whole baseline, so nothing is saved by narrowing the \
+                 view. Use SIMGIT_POPULATE=reflink or =checkout.",
+            ),
+            (
+                Problem::CheckoutWithoutCow,
+                "SIMGIT_POPULATE=checkout conflicts with --require-cow",
+            ),
+            (
+                Problem::SparseNotADirectory {
+                    directory: "docs".to_owned(),
+                },
+                "--sparse docs is not a directory in this commit",
+            ),
+            (
+                Problem::SparseEmpty,
+                "--sparse needs a directory inside the repository",
+            ),
+            (
+                Problem::SparseOutside {
+                    entry: "../up".to_owned(),
+                },
+                "--sparse ../up must be a path inside the repository",
+            ),
+            (
+                Problem::BaselineIncomplete {
+                    path: PathBuf::from("/repo/.git/simgit/baselines/x"),
+                },
+                "cached baseline /repo/.git/simgit/baselines/x is incomplete; \
+                 run `simgit prune --all`",
+            ),
+            (
+                Problem::NoWorktreeRoot {
+                    home: PathBuf::from("/"),
+                },
+                "/ has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
+            ),
+        ];
+        for (problem, text) in pinned {
+            let error = anyhow::Error::from(problem);
+            assert_eq!(links(&error, Wording::Cli), [text]);
+            assert_eq!(links(&error, Wording::Hook), [text]);
+        }
+
+        // The cause stays in the chain, a refusal in it worded too.
+        let cause = anyhow::Error::from(Refused {
+            refusal: Refusal::Occupied { path: wt() },
+            main_checkout: main_checkout(),
+            step: None,
+        });
+        let error = anyhow::Error::from(Problem::StillLocked {
+            path: wt(),
+            context: "detach failed overlay: busy; workspace retained for recovery; ".to_owned(),
+            cause,
+        });
+        assert_eq!(
+            links(&error, Wording::Cli),
+            [
+                "detach failed overlay: busy; workspace retained for recovery; \
+                 the worktree is still locked; release it with: simgit unlock /wt/a",
+                "worktree path already exists: /wt/a",
+            ]
+        );
+        assert!(crate::worktree::error::refusal_of(&error).is_some());
+    }
+
+    #[test]
+    fn a_failure_that_followed_another_is_worded_in_place() {
+        use crate::worktree::error::{also_failed, Problem};
+        let unlock = anyhow::Error::from(Problem::StillLocked {
+            path: wt(),
+            context: String::new(),
+            cause: anyhow::anyhow!("remove the lock: Permission denied"),
+        });
+        let error = also_failed(anyhow::anyhow!("hook failed"), "", unlock);
+        assert_eq!(
+            links(&error, Wording::Cli),
+            [
+                "the worktree is still locked; release it with: simgit unlock /wt/a: \
+                 remove the lock: Permission denied",
+                "hook failed",
+            ]
+        );
     }
 }

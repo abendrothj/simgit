@@ -1,5 +1,6 @@
 //! Repository discovery, paths, and the `git` process helpers.
 
+use super::error::Problem;
 use super::registry::worktree_admin_dir;
 use super::{RepoContext, Superproject};
 use anyhow::{bail, Context, Result};
@@ -375,11 +376,8 @@ fn worktree_root_beside(home: &Path) -> Result<PathBuf> {
     let name = home
         .file_name()
         .context("repository has no directory name")?;
-    let parent = home.parent().with_context(|| {
-        format!(
-            "{} has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
-            home.display()
-        )
+    let parent = home.parent().ok_or_else(|| Problem::NoWorktreeRoot {
+        home: home.to_path_buf(),
     })?;
     Ok(parent.join(".simgit").join(name))
 }

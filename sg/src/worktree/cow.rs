@@ -1,3 +1,4 @@
+use super::error::Problem;
 use super::locks::{process_alive, temp_owner, BaselineBuildClaim};
 use super::repo::{git_failure, run_command, state_dir};
 use super::RepoContext;
@@ -232,10 +233,8 @@ pub(super) fn ensure_baseline(repo: &RepoContext, commit: &str) -> Result<Baseli
     // Publishing is atomic and `prune` only moves baselines while it holds
     // the lock exclusively, so under the shared lock a partial entry is damage.
     if final_dir.exists() {
-        bail!(
-            "cached baseline {} is incomplete; run `simgit prune --all`",
-            final_dir.display()
-        );
+        let path = final_dir.clone();
+        return Err(Problem::BaselineIncomplete { path }.into());
     }
     drop(lock);
 

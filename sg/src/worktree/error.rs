@@ -368,3 +368,155 @@ fn unreached_head(
         path.display()
     )
 }
+
+/// An error that is not a refusal, whose way out the CLI layer names in its
+/// own terms: a flag or a simgit command, where this message names neither.
+#[derive(Debug)]
+pub(crate) enum Problem {
+    /// Overlay worktrees cannot be sparse.
+    SparseOverlay,
+    /// `SIMGIT_POPULATE=checkout` and required copy-on-write contradict.
+    CheckoutWithoutCow,
+    /// A sparse directory names nothing that is a directory in the commit.
+    SparseNotADirectory { directory: String },
+    /// A sparse directory is empty.
+    SparseEmpty,
+    /// A sparse directory leaves the repository.
+    SparseOutside { entry: String },
+    /// A cached baseline was left half-built.
+    BaselineIncomplete { path: PathBuf },
+    /// The repository's directory has no parent to put worktrees beside.
+    NoWorktreeRoot { home: PathBuf },
+    /// A failed allocation kept its lock on `path`. `context` leads the
+    /// message, ending in its own separator; `cause` is what failed.
+    StillLocked {
+        path: PathBuf,
+        context: String,
+        cause: anyhow::Error,
+    },
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Problem::SparseOverlay => write!(
+                f,
+                "a sparse checkout is not supported by the fuse-overlayfs backend: the lower \
+                 layer is the whole baseline, so nothing is saved by narrowing the view. Use \
+                 SIMGIT_POPULATE=reflink or =checkout."
+            ),
+            Problem::CheckoutWithoutCow => write!(
+                f,
+                "SIMGIT_POPULATE=checkout conflicts with requiring copy-on-write"
+            ),
+            Problem::SparseNotADirectory { directory } => write!(
+                f,
+                "sparse directory {directory} is not a directory in this commit"
+            ),
+            Problem::SparseEmpty => write!(
+                f,
+                "a sparse checkout needs a directory inside the repository"
+            ),
+            Problem::SparseOutside { entry } => write!(
+                f,
+                "sparse directory {entry} must be a path inside the repository"
+            ),
+            Problem::BaselineIncomplete { path } => write!(
+                f,
+                "cached baseline {} is incomplete; prune every cached baseline to rebuild it",
+                path.display()
+            ),
+            Problem::NoWorktreeRoot { home } => write!(
+                f,
+                "{} has no parent directory for worktrees; give the worktree a path or set \
+                 SIMGIT_WORKTREE_ROOT",
+                home.display()
+            ),
+            Problem::StillLocked { context, .. } => write!(
+                f,
+                "{context}the worktree is still locked; release its lock to remove it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Problem {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Problem::StillLocked { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// `failure`, which happened while handling `cause`, such as a rollback that
+/// failed too: one message, `context` then `failure`'s chain, ahead of the
+/// cause. A refusal or problem in `failure` is still worded by the CLI layer.
+#[derive(Debug)]
+pub(crate) struct AlsoFailed {
+    pub(crate) context: String,
+    pub(crate) failure: anyhow::Error,
+    cause: anyhow::Error,
+}
+
+/// `cause`, the error to report, with `failure` that followed it.
+pub(crate) fn also_failed(
+    cause: anyhow::Error,
+    context: &str,
+    failure: anyhow::Error,
+) -> anyhow::Error {
+    AlsoFailed {
+        context: context.to_owned(),
+        failure,
+        cause,
+    }
+    .into()
+}
+
+impl fmt::Display for AlsoFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{:#}", self.context, self.failure)
+    }
+}
+
+impl std::error::Error for AlsoFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A library caller shows these as they are: no simgit flag or command.
+    #[test]
+    fn problems_name_no_simgit_flag_or_command() {
+        let problems = [
+            Problem::SparseOverlay,
+            Problem::CheckoutWithoutCow,
+            Problem::SparseNotADirectory {
+                directory: "docs".to_owned(),
+            },
+            Problem::SparseEmpty,
+            Problem::SparseOutside {
+                entry: "../up".to_owned(),
+            },
+            Problem::BaselineIncomplete {
+                path: PathBuf::from("/b"),
+            },
+            Problem::NoWorktreeRoot {
+                home: PathBuf::from("/"),
+            },
+            Problem::StillLocked {
+                path: PathBuf::from("/wt"),
+                context: String::new(),
+                cause: anyhow::anyhow!("failed"),
+            },
+        ];
+        for problem in problems {
+            let text = problem.to_string();
+            assert!(!text.contains("--") && !text.contains("simgit "), "{text}");
+        }
+    }
+}
