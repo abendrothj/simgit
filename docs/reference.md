@@ -394,8 +394,9 @@ it creates the lock exclusively and then writes it instead, and there a
 concurrent `unlock` or `run` can see it empty for an instant and refuse it as
 Git's.
 
-`unlock` clears only locks whose content starts with `room:`, or `simgit:`
-from before the rename. simgit 0.5 reads room's locks as Git's: its `unlock`
+`unlock` clears only the locks room writes (`room: workspace in use (pid N)`
+and `room: allocating (pid N)`), and any starting `simgit:` from before the
+rename. simgit 0.5 reads room's locks as Git's: its `unlock`
 refuses them but suggests `git worktree unlock`, which would free a lock still
 in use. Use room's `unlock` instead. A lock set with
 `git worktree lock`, perhaps to protect a worktree on removable media, is

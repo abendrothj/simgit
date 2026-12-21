@@ -153,13 +153,26 @@ pub(super) fn allocation_lock_reason() -> String {
     format!("room: allocating (pid {})", std::process::id())
 }
 
-/// True for a lock room wrote: `run` and allocation locks all start with
-/// `room:`, or `simgit:` from before the rename. Anything else was set with
+/// True for a lock room wrote: a `run` or allocation lock in exactly the
+/// shape `lock_contents` and `allocation_lock_reason` write, or any lock
+/// starting `simgit:` from before the rename. Anything else was set with
 /// `git worktree lock` and guards something room cannot see, such as a
-/// worktree on removable media. simgit 0.5 reads `room:` as such a lock, so it
-/// refuses to clear one instead of stealing it.
+/// worktree on removable media, even one whose reason a person began `room:`.
+/// simgit 0.5 reads room's locks as such a lock, so it refuses to clear one
+/// instead of stealing it.
 fn is_own_lock(contents: &str) -> bool {
-    contents.starts_with("room:") || contents.starts_with("simgit:")
+    if contents.starts_with("simgit:") {
+        return true;
+    }
+    let Some(rest) = ["room: workspace in use (pid ", "room: allocating (pid "]
+        .into_iter()
+        .find_map(|prefix| contents.strip_prefix(prefix))
+    else {
+        return false;
+    };
+    let rest = rest.strip_suffix('\n').unwrap_or(rest);
+    rest.strip_suffix(')')
+        .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// The process id recorded in a lock file. Locks written before room
@@ -798,6 +811,20 @@ mod tests {
         );
         assert!(lock.exists());
 
+        // simgit 0.5 left a `room:` reason of a person's alone: only the
+        // shapes room writes are its own.
+        fs::write(&lock, "room: offline disk\n")?;
+        let error = repo.unlock(&by_path()).unwrap_err();
+        assert!(
+            matches!(
+                error.refusal(),
+                Some(Refusal::Locked { holder: LockHolder::Git { reason: Some(reason) }, .. })
+                    if reason == "room: offline disk"
+            ),
+            "{error}"
+        );
+        assert!(lock.exists());
+
         let absent = repo.unlock(&Target::Path(fixture.root.join("nowhere")))?;
         assert!(!absent.was_locked && absent.path.is_none());
         let relative = repo.unlock(&Target::Path(PathBuf::from("held")));
@@ -1307,6 +1334,8 @@ mod tests {
         assert!(is_own_lock("simgit: workspace in use (pid 1)\n"));
         assert!(is_own_lock("simgit: allocating (pid 1)"));
         assert!(!is_own_lock("reviewing on the laptop"));
+        assert!(!is_own_lock("room: offline disk"));
+        assert!(!is_own_lock("room: allocating (pid 1) for review"));
     }
 
     #[test]
