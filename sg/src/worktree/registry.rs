@@ -1,12 +1,12 @@
 //! Reading Git's worktree registry: `list`, target lookup, markers.
 
+use super::doctor::StaleRegistration;
 use super::error::LockHolder;
 use super::locks::{holder_at, lock_present, worktree_lock_path, RegistryLock};
 use super::maintenance::registered_worktree;
 use super::repo::{absolute_path, canonical_path, git_failure, git_output_at, git_output_common};
 use super::{overlay, Mode, Repo, RepoContext, Target};
 use anyhow::{Context, Result};
-use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -461,25 +461,17 @@ pub(super) fn worktree_idle(admin: Option<&Path>, worktree: &Path) -> Duration {
     }
 }
 
-pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<serde_json::Value> {
-    let text = String::from_utf8_lossy(output);
-    let mut stale = Vec::new();
-    let mut path: Option<&str> = None;
-    let mut reason: Option<&str> = None;
-    for field in text.split('\0') {
-        if let Some(next) = field.strip_prefix("worktree ") {
-            if let (Some(path), Some(reason)) = (path.take(), reason.take()) {
-                stale.push(json!({ "worktree": path, "reason": reason }));
-            }
-            path = Some(next);
-        } else if let Some(next) = field.strip_prefix("prunable ") {
-            reason = Some(next);
-        }
-    }
-    if let (Some(path), Some(reason)) = (path, reason) {
-        stale.push(json!({ "worktree": path, "reason": reason }));
-    }
-    stale
+pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<StaleRegistration> {
+    parse_worktree_list(output)
+        .into_iter()
+        .filter_map(|record| {
+            let reason = record.prunable?;
+            Some(StaleRegistration {
+                path: record.entry.path,
+                reason,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn worktree_dirty(worktree: &Path) -> Result<bool> {

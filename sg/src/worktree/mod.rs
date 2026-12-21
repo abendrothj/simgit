@@ -23,7 +23,7 @@ pub(crate) mod repo;
 pub(crate) mod test_support;
 
 pub use add::{AddOptions, Added, Checkout, NewBranch, Warning};
-pub use doctor::doctor;
+pub use doctor::{doctor, BaselineCache, Doctor, RepositoryReport, StaleRegistration};
 pub(crate) use error::Step;
 pub use error::{Claim, Error, LockHolder, Refusal, Result};
 pub use locks::Unlocked;
