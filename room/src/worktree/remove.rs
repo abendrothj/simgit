@@ -49,7 +49,7 @@ pub(crate) fn teardown_worktree(
         prune_empty_worktree_dirs(repo, target);
         return Ok(());
     }
-    // Report uncommitted work in simgit's own terms on every path: Git's
+    // Report uncommitted work in room's own terms on every path: Git's
     // `worktree remove` only knows about --force, not about --commit.
     if !discard_dirty && worktree_dirty(target)? {
         return Err(dirty_refusal());
@@ -801,7 +801,7 @@ fn remove_stray(repo: &RepoContext, path: &Path, options: &RemoveOptions) -> Res
         return Err(Refused::new(repo, refusal).into());
     }
     // Best effort: whatever stopped Git from unlinking this directory stops
-    // simgit too, and the worktree the caller asked about is gone either way.
+    // room too, and the worktree the caller asked about is gone either way.
     let _ = fs::remove_dir(path);
     Ok(Removed {
         path: Some(path.to_path_buf()),

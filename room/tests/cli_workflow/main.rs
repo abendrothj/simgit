@@ -20,7 +20,7 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", std::env::temp_dir().join("simgit-test-no-home"))
+        .env("HOME", std::env::temp_dir().join("room-test-no-home"))
         .env_remove("XDG_CONFIG_HOME")
         // Their names before the rename, which room still reads.
         .env_remove("SIMGIT_POPULATE")
@@ -46,7 +46,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("simgit-resume-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-resume-{}", uuid::Uuid::new_v4()));
         let repo = root.join("repo");
         let worktree = root.join("agent \"quoted\"\tworkspace");
         fs::create_dir_all(&repo).unwrap();

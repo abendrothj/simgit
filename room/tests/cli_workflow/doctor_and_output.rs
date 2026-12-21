@@ -189,7 +189,7 @@ fn doctor_json_reports_identity_repository_and_provider_readiness() {
     success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
 
-    assert_eq!(report["identity"], "simgit");
+    assert_eq!(report["identity"], "room");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     let top_level = fixture.repo.canonicalize().unwrap();
     assert_eq!(
@@ -379,7 +379,7 @@ fn simgit_alias_identifies_as_room_and_matches_room() {
     success(&version);
     assert_eq!(
         String::from_utf8(version.stdout).unwrap().trim(),
-        format!("simgit {}", env!("CARGO_PKG_VERSION"))
+        format!("room {}", env!("CARGO_PKG_VERSION"))
     );
 
     fixture.create(&[]);
@@ -402,7 +402,7 @@ fn simgit_alias_identifies_as_room_and_matches_room() {
 /// filesystem facts present, everything a repository would supply null.
 #[test]
 fn doctor_outside_a_repository_reports_null_repository_fields() {
-    let root = std::env::temp_dir().join(format!("simgit-no-repo-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("room-no-repo-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
     let outside = root.join("plain directory");
@@ -421,7 +421,7 @@ fn doctor_outside_a_repository_reports_null_repository_fields() {
     let output = doctor(&["doctor", "--json"]);
     success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["identity"], "simgit");
+    assert_eq!(report["identity"], "room");
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     assert!(
         report["cow_supported"].is_boolean(),

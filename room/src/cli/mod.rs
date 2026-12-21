@@ -1,7 +1,7 @@
 //! The command-line layer: argument parsing, output, and the commands that
 //! concern the executable or a terminal rather than a repository.
 //!
-//! A command-line tool for native copy-on-write Git worktrees. `simgit add`
+//! A command-line tool for native copy-on-write Git worktrees. `room add`
 //! creates real linked worktrees whose unchanged extents share an immutable
 //! baseline via filesystem CoW (APFS `clonefile` / Linux reflink), falling
 //! back to an ordinary `git checkout` when the filesystem can't clone.
@@ -10,35 +10,35 @@
 //! data. Agents work in separate Git worktrees in parallel and integrate through
 //! normal Git merges.
 //!
-//! The canonical binary is `simgit`; `sg` is installed as an alias and accepts
-//! exactly the same arguments.
+//! The binary is `room`; `simgit`, its name before the rename, is installed
+//! as an alias for a release or two and accepts exactly the same arguments.
 //!
 //! ## Commands
 //!
-//! - `simgit doctor` — report identity, repository, filesystem, populate mode,
+//! - `room doctor` — report identity, repository, filesystem, populate mode,
 //!   default worktree root, Git worktree support, stale registrations, and the
 //!   baseline cache (`--json` for machine-readable output). Outside a Git
 //!   worktree it still succeeds, reporting the repository-dependent fields as
 //!   null
-//! - `simgit add [branch]` — create a CoW linked worktree. Omitting the branch
+//! - `room add [branch]` — create a CoW linked worktree. Omitting the branch
 //!   generates a unique `agent/<uuid>` branch; `--attach` checks out an
 //!   existing branch instead; `--detach` creates a detached
 //!   worktree and no ref at all (`--ephemeral` marks it for automatic `gc`,
 //!   `--json` reports `path`/`worktree`/`cleanup_token` and `branch`, which is
 //!   null when detached)
-//! - `simgit list` — list worktrees
-//! - `simgit remove <branch|path>` — remove a worktree (optionally committing
+//! - `room list` — list worktrees
+//! - `room remove <branch|path>` — remove a worktree (optionally committing
 //!   first); removing a target that is already gone succeeds
-//! - `simgit run [branch] -- <command>` — create, reuse, or pick a workspace
+//! - `room run [branch] -- <command>` — create, reuse, or pick a workspace
 //!   and launch any command inside it
-//! - `simgit unlock [branch|path]` — clear simgit's own `run` or
+//! - `room unlock [branch|path]` — clear room's own `run` or
 //!   allocation lock left behind by a killed process, unless the process holding
 //!   it is still alive; a lock set with `git worktree lock` is refused
-//! - `simgit hook claude-code --requires X.Y.Z` — handle one Claude Code hook
+//! - `room hook claude-code --requires X.Y.Z` — handle one Claude Code hook
 //!   payload read from stdin, refusing to run on an older simgit
-//! - `simgit gc` — reap idle/ephemeral worktrees and optionally branches
-//! - `simgit repair` — remount interrupted Linux overlay worktrees
-//! - `simgit prune` — prune stale worktree registrations and cached baselines
+//! - `room gc` — reap idle/ephemeral worktrees and optionally branches
+//! - `room repair` — remount interrupted Linux overlay worktrees
+//! - `room prune` — prune stale worktree registrations and cached baselines
 //!   unused for seven days or whose commit nothing reaches, never one an
 //!   allocation is using
 //!
@@ -49,12 +49,12 @@
 //!
 //! ```bash
 //! # Create a linked worktree on a generated agent branch and cd into it
-//! cd "$(simgit add --json --ephemeral | jq -r .path)"
+//! cd "$(room add --json --ephemeral | jq -r .path)"
 //!
 //! git add <files>
 //! git commit -m "feature work"
 //!
-//! simgit remove --commit   # commit and remove
+//! room remove --commit   # commit and remove
 //! ```
 
 mod args;
@@ -71,12 +71,12 @@ use render::Wording;
 use serde_json::json;
 use std::path::PathBuf;
 
-/// simgit — native copy-on-write Git worktrees.
+/// room — native copy-on-write Git worktrees.
 #[derive(Parser)]
 #[command(
-    name = "simgit",
+    name = "room",
     version,
-    about = "simgit — native copy-on-write Git worktrees"
+    about = "room — native copy-on-write Git worktrees"
 )]
 struct Cli {
     /// Output machine-readable JSON.
@@ -109,7 +109,7 @@ enum Commands {
     Prune(args::PruneArgs),
     /// Remount overlay-backed worktrees after a reboot or interrupted mount.
     Repair,
-    /// Check for, or install, a newer simgit release.
+    /// Check for, or install, a newer room release.
     Update(update::Update),
 }
 
@@ -117,7 +117,7 @@ enum Commands {
 ///
 /// Rust's runtime sets `SIGPIPE` to `SIG_IGN` before `main`, so writing to a
 /// closed pipe returns `EPIPE` and the printing macros escalate that into a
-/// panic and exit 101. `list` writes one line per worktree, so `simgit list |
+/// panic and exit 101. `list` writes one line per worktree, so `room list |
 /// head -1` would panic where every other line-oriented tool simply stops.
 fn restore_default_sigpipe() {
     // SIGPIPE and SIG_DFL as libc defines them on the supported targets:
@@ -148,7 +148,7 @@ fn one_line(diagnostic: &str) -> String {
 }
 
 /// Parse this process's arguments, execute the requested command and return the
-/// process exit code. Both the canonical `simgit` binary and its `sg` alias are
+/// process exit code. Both the `room` binary and its `simgit` alias are
 /// one-line wrappers around this, so the CLI is compiled and tested once.
 ///
 /// Errors are printed here, in the format `main` returning `Err` would use,
@@ -184,7 +184,7 @@ fn format_error(links: &[String]) -> String {
     text
 }
 
-/// `simgit add`: create the worktree and print it.
+/// `room add`: create the worktree and print it.
 fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
     let repo = Repo::discover(&cwd)?;
@@ -210,16 +210,16 @@ fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `simgit remove`: remove the worktree and print what went.
+/// `room remove`: remove the worktree and print what went.
 fn doctor(json: bool) -> anyhow::Result<()> {
     let cwd = std::env::current_dir()?;
     let report = crate::worktree::doctor(&cwd)?;
     let Some(repository) = &report.repository else {
         if json {
             emit(&json!({
-                "product": "simgit",
+                "product": "room",
                 "version": report.version,
-                "identity": "simgit",
+                "identity": "room",
                 "repository": null,
                 "repository_details": null,
                 "filesystem": report.filesystem,
@@ -233,7 +233,7 @@ fn doctor(json: bool) -> anyhow::Result<()> {
                 "baseline_cache": null,
             }));
         } else {
-            println!("simgit {}", report.version);
+            println!("room {}", report.version);
             println!(
                 "repository: none ({} is not in a Git working tree)",
                 cwd.display()
@@ -242,7 +242,7 @@ fn doctor(json: bool) -> anyhow::Result<()> {
             println!("CoW: {}", cow_status(report.cow_supported));
             println!(
                 "worktree root, populate mode, Git worktree support and baseline cache: \
-                 run simgit doctor inside a repository"
+                 run room doctor inside a repository"
             );
         }
         return Ok(());
@@ -257,9 +257,9 @@ fn doctor(json: bool) -> anyhow::Result<()> {
             .map(|stale| json!({ "worktree": stale.path.display().to_string(), "reason": stale.reason }))
             .collect();
         emit(&json!({
-            "product": "simgit",
+            "product": "room",
             "version": report.version,
-            "identity": "simgit",
+            "identity": "room",
             "repository": top_level,
             "repository_details": {
                 "top_level": top_level,
@@ -285,7 +285,7 @@ fn doctor(json: bool) -> anyhow::Result<()> {
         }));
         return Ok(());
     }
-    println!("simgit {}", report.version);
+    println!("room {}", report.version);
     println!("repository: {top_level}");
     println!("common git dir: {}", repository.common_git_dir.display());
     println!("filesystem: {}", report.filesystem);
@@ -390,7 +390,7 @@ fn describe(worktree: &Worktree) -> String {
     )
 }
 
-/// One `list --json` entry: Git's porcelain fields, then simgit's.
+/// One `list --json` entry: Git's porcelain fields, then room's.
 fn listed(worktree: &Worktree) -> serde_json::Value {
     let mut entry = serde_json::Map::new();
     let path = worktree.path.display().to_string();
@@ -405,11 +405,11 @@ fn listed(worktree: &Worktree) -> serde_json::Value {
     };
     if let Some(lock) = &worktree.lock {
         // Git's words for a lock it reports, `true` when it gives none. A lock
-        // Git does not see (the main checkout's, an unreadable one) is simgit's.
+        // Git does not see (the main checkout's, an unreadable one) is room's.
         let locked = match (&lock.reason, &lock.holder) {
             (Some(reason), _) => json!(reason),
             (None, Some(LockHolder::Git { .. })) => json!(true),
-            (None, _) => json!("simgit: workspace in use"),
+            (None, _) => json!("room: workspace in use"),
         };
         entry.insert("locked".into(), locked);
     }

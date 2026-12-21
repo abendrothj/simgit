@@ -79,7 +79,7 @@ pub struct RemoveArgs {
     pub commit: bool,
 
     /// Commit message for --commit.
-    #[arg(short, long, default_value = "simgit remove")]
+    #[arg(short, long, default_value = "room remove")]
     pub message: String,
 
     /// Discard uncommitted changes. Without this flag, removal refuses a dirty

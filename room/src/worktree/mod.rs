@@ -1,7 +1,7 @@
 //! Native Git linked worktrees populated with filesystem copy-on-write clones.
 //!
-//! `simgit` deliberately has no daemon dependency. Git owns the refs,
-//! index, commits, and lifecycle; simgit only avoids repeatedly inflating the
+//! `room` deliberately has no daemon dependency. Git owns the refs,
+//! index, commits, and lifecycle; room only avoids repeatedly inflating the
 //! same checkout by cloning an immutable cached baseline when the filesystem
 //! supports it.
 
@@ -51,7 +51,7 @@ impl Repo {
             .map_err(Error::new)
     }
 
-    /// The repository, once its simgit state is in a format this simgit
+    /// The repository, once its room state is in a format this room
     /// knows: every operation starts here, so each one checks it.
     pub(crate) fn context(&self) -> anyhow::Result<&RepoContext> {
         repo::check_format(&self.context)?;

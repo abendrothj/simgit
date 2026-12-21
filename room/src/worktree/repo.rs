@@ -57,12 +57,12 @@ pub(super) fn lexical_normalize(path: &Path) -> PathBuf {
     normalized
 }
 
-/// One stable form for a path simgit prints, returns or compares: symlinks
+/// One stable form for a path room prints, returns or compares: symlinks
 /// resolved as far as the path exists, then `.` and `..` removed.
 ///
 /// On macOS `/tmp/x` and `/private/tmp/x` are one directory, and `--path
 /// ../wt` from inside the repository yields `/repo/../wt`. An orchestrator
-/// comparing the path it passed in against the path simgit hands back would
+/// comparing the path it passed in against the path room hands back would
 /// otherwise see a mismatch, and a lexical inside-the-repository test would
 /// reject a destination that is nowhere near it.
 pub(crate) fn canonical_path(path: &Path) -> PathBuf {
@@ -283,13 +283,13 @@ fn find_main_worktree(top_level: &Path, common_git_dir: &Path) -> PathBuf {
 }
 
 /// A path that is not valid UTF-8. `--json` reports paths as JSON strings,
-/// which cannot carry such bytes, so simgit refuses these paths outright.
+/// which cannot carry such bytes, so room refuses these paths outright.
 #[derive(Debug)]
 pub(super) struct NonUtf8Path(pub(super) String);
 
 impl std::fmt::Display for NonUtf8Path {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "simgit needs paths that are valid UTF-8: {}", self.0)
+        write!(f, "room needs paths that are valid UTF-8: {}", self.0)
     }
 }
 
@@ -316,7 +316,7 @@ pub(super) fn git_path_output<const N: usize>(path: &Path, args: [&str; N]) -> R
 }
 
 /// Resolves `base` as the caller sees it, so `HEAD` and `HEAD~1` mean the
-/// worktree simgit was run from; the main checkout's `HEAD` is not the caller's
+/// worktree room was run from; the main checkout's `HEAD` is not the caller's
 /// inside a linked worktree.
 pub(super) fn resolve_commit(repo: &RepoContext, base: &str) -> Result<String> {
     let spec = format!("{base}^{{commit}}");
@@ -339,15 +339,15 @@ pub(super) fn resolve_commit(repo: &RepoContext, base: &str) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-/// Default location for a new worktree: `<repo-parent>/.simgit/<repo>/<branch>`.
+/// Default location for a new worktree: `<repo-parent>/.room/<repo>/<branch>`.
 /// A submodule's go beside its outermost superproject's main working tree, at
-/// `.simgit/<super>/.modules/<submodule>/<branch>`, outside every enclosing
+/// `.room/<super>/.modules/<submodule>/<branch>`, outside every enclosing
 /// working tree.
 ///
 /// This must stay outside the common git dir. Agent harnesses and editors
 /// treat everything under `.git/` as off-limits — Claude Code refuses to edit
 /// files there — so a worktree nested in the git dir is unusable by exactly
-/// the tools simgit exists to serve. It must also stay on the repository's
+/// the tools room exists to serve. It must also stay on the repository's
 /// filesystem, since reflink/clonefile cannot cross volumes; a sibling of the
 /// main working tree satisfies both. `ROOM_WORKTREE_ROOT` overrides it.
 pub(crate) fn default_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
@@ -445,11 +445,13 @@ pub(super) fn absolute_path(path: PathBuf) -> Result<PathBuf> {
     }
 }
 
+/// `.git/simgit`: it keeps its name after the rename, so simgit 0.5 and room
+/// share its locks.
 pub(super) fn state_dir(common_git_dir: &Path) -> PathBuf {
     common_git_dir.join("simgit")
 }
 
-/// The layout of simgit's state this simgit reads and writes. A simgit that
+/// The layout of room's state this room reads and writes. A room that
 /// changes it incompatibly writes its number to `.git/simgit/format`; state it
 /// only adds, which older versions ignore, needs no new number.
 pub(super) const FORMAT: u32 = 1;
@@ -464,11 +466,11 @@ pub(super) fn state_format(repo: &RepoContext) -> Result<u32> {
     };
     match text.trim().parse() {
         Ok(format) if format > 0 => Ok(format),
-        _ => bail!("{} names no simgit state format: {text:?}", path.display()),
+        _ => bail!("{} names no state format: {text:?}", path.display()),
     }
 }
 
-/// Refuse state a newer simgit wrote in a format this one does not know.
+/// Refuse state a newer room wrote in a format this one does not know.
 pub(crate) fn check_format(repo: &RepoContext) -> Result<()> {
     let found = state_format(repo)?;
     if found > FORMAT {
@@ -525,7 +527,7 @@ pub(super) fn run_retrying_half_written_registration(
 /// A `git` invocation against the repository's common git dir, anchored in a
 /// working directory that outlives the operation.
 ///
-/// simgit routinely deletes the directory it was launched from: `remove` and
+/// room routinely deletes the directory it was launched from: `remove` and
 /// `gc` both reap the very worktree the caller is standing in. Every later
 /// `git` that inherited that directory then dies with `fatal: Unable to read
 /// current working directory`, which is how `remove --delete-branch` came to
@@ -542,7 +544,7 @@ pub(crate) fn git_common_command(repo: &RepoContext) -> Command {
 }
 
 /// `git -C <path>`, started in `path` or its nearest existing ancestor rather
-/// than in the inherited working directory, which simgit may have deleted.
+/// than in the inherited working directory, which room may have deleted.
 pub(super) fn git_command_at(path: &Path) -> Result<Command> {
     let path = absolute_path(path.to_path_buf())?;
     let mut command = Command::new("git");
@@ -637,7 +639,7 @@ mod tests {
         assert!(safe_path_component("..").starts_with("branch-"));
     }
 
-    /// A repository whose state a newer simgit wrote in a format this one does
+    /// A repository whose state a newer room wrote in a format this one does
     /// not know is refused by every operation, and reported by `doctor`.
     #[test]
     fn a_newer_state_format_is_refused_by_every_operation() -> Result<()> {
@@ -708,8 +710,8 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "this repository's simgit state is format 2; this simgit ({}) knows up to 1; \
-                 upgrade simgit",
+                "this repository's room state is format 2; room {} knows formats up to 1; \
+                 upgrade room",
                 env!("CARGO_PKG_VERSION")
             )
         );

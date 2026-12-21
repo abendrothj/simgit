@@ -74,7 +74,7 @@ impl GcOptions {
 pub enum SkipReason {
     /// Not ephemeral, and persistent worktrees were not included.
     Persistent,
-    /// Locked, by a simgit process or by Git.
+    /// Locked, by a room process or by Git.
     Locked,
     /// Used more recently than `older_than`.
     RecentlyActive,
@@ -191,7 +191,7 @@ pub(super) struct RegistrationPrune {
 }
 
 /// Drop stale registrations in one pass over Git's admin dirs, all under the
-/// exclusive registry lock, so another simgit cannot change an answer in
+/// exclusive registry lock, so another room cannot change an answer in
 /// between. Stale is decided from each entry's own files, as Git's prune does,
 /// which also finds the corrupt ones `git worktree list` omits. Kept: a
 /// directory still on disk or one that cannot be checked, a remountable
@@ -563,8 +563,8 @@ pub(super) fn delete_branch_unguarded(repo: &RepoContext, branch: &str, force: b
         return Ok(());
     }
     // Git's own refusal names `git branch -D`, which routes the user straight
-    // around simgit's safety flag, and never mentions the flag that exists for
-    // exactly this. Answer in simgit's terms instead.
+    // around room's safety flag, and never mentions the flag that exists for
+    // exactly this. Answer in room's terms instead.
     if !force && String::from_utf8_lossy(&output.stderr).contains("not fully merged") {
         let branch = branch.to_owned();
         return Err(Refused::new(repo, Refusal::Unmerged { branch }).into());
@@ -1119,7 +1119,7 @@ mod tests {
         // Other tests in this process fork children (`pre_exec`), and one forked
         // while this test held the cache lock holds a copy of it until it execs.
         // `prune --all` rightly refuses a busy cache instead of waiting, so wait
-        // out that moment here; no simgit process forks while it holds a lock.
+        // out that moment here; no room process forks while it holds a lock.
         let prune_all = |protected: &dyn Fn() -> HashSet<PathBuf>| {
             for _ in 0..100 {
                 match prune_baseline_cache(&repo, true, protected) {

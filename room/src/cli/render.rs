@@ -38,7 +38,7 @@ pub(crate) fn links(error: &anyhow::Error, wording: Wording) -> Vec<String> {
         .collect()
 }
 
-/// `problem` with the flag or simgit command that helps, as the CLI and the
+/// `problem` with the flag or room command that helps, as the CLI and the
 /// hook printed it before the library named neither.
 fn problem_worded(problem: &Problem) -> String {
     match problem {
@@ -57,7 +57,7 @@ fn problem_worded(problem: &Problem) -> String {
             format!("--sparse {entry} must be a path inside the repository")
         }
         Problem::BaselineIncomplete { path } => format!(
-            "cached baseline {} is incomplete; run `simgit prune --all`",
+            "cached baseline {} is incomplete; run `room prune --all`",
             path.display()
         ),
         Problem::NoWorktreeRoot { home } => format!(
@@ -66,15 +66,15 @@ fn problem_worded(problem: &Problem) -> String {
         ),
         Problem::BranchKept { branch, .. } => format!(
             "the worktree is removed, but branch {branch} was not deleted; \
-             retry with `simgit remove {branch} --delete-branch`"
+             retry with `room remove {branch} --delete-branch`"
         ),
         Problem::StillLocked { path, context, .. } => format!(
-            "{context}the worktree is still locked; release it with: simgit unlock {}",
+            "{context}the worktree is still locked; release it with: room unlock {}",
             shell_quote(path)
         ),
         Problem::Relocked { path } => format!(
             "workspace was locked again while it was being unlocked: {}\n\
-             run simgit unlock again to see what holds it",
+             run room unlock again to see what holds it",
             path.display()
         ),
         Problem::CreationOnly => {
@@ -132,11 +132,11 @@ pub(crate) fn warning(warning: &Warning) -> String {
     }
 }
 
-/// `simgit <arguments>` as a command that works from any directory: simgit
+/// `room <arguments>` as a command that works from any directory: room
 /// finds its repository from the one it runs in, and the hook's worktrees lie
 /// outside it.
-pub(crate) fn simgit_anywhere(main_checkout: &Path, arguments: &str) -> String {
-    format!("cd {} && simgit {arguments}", shell_quote(main_checkout))
+pub(crate) fn room_anywhere(main_checkout: &Path, arguments: &str) -> String {
+    format!("cd {} && room {arguments}", shell_quote(main_checkout))
 }
 
 /// Adding `flag` to the removal of `target`, in `wording`'s terms.
@@ -145,7 +145,7 @@ fn flag(wording: Wording, main_checkout: &Path, target: &Path, flag: &str) -> St
         Wording::Cli => flag.to_owned(),
         Wording::Hook => format!(
             "`{}`",
-            simgit_anywhere(
+            room_anywhere(
                 main_checkout,
                 &format!("remove {} {flag}", shell_quote(target))
             )
@@ -169,7 +169,7 @@ fn keep_detached_changes(wording: Wording, main_checkout: &Path, target: &Path) 
 
 /// The removal that clears an unfinished worktree, from any directory.
 fn discard_unfinished(main_checkout: &Path, target: &Path) -> String {
-    simgit_anywhere(
+    room_anywhere(
         main_checkout,
         &format!("remove {} --discard-dirty", shell_quote(target)),
     )
@@ -220,36 +220,36 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
         Refusal::Locked {
             path,
             holder:
-                LockHolder::Simgit {
+                LockHolder::Room {
                     pid: Some(pid),
                     alive: false,
                 },
             ..
         } if *step == Some(Step::Lock) => format!(
-            "workspace is locked by a simgit process that is no longer running (pid {pid}): {}\n\
-             release the lock with: simgit unlock {}",
+            "workspace is locked by a room process that is no longer running (pid {pid}): {}\n\
+             release the lock with: room unlock {}",
             path.display(),
             shell_quote(path)
         ),
         Refusal::Locked {
             path,
-            holder: LockHolder::Simgit { pid, .. },
+            holder: LockHolder::Room { pid, .. },
             ..
         } if *step == Some(Step::Lock) => format!(
             "workspace is already in use by a running command{}: {}\n\
-             if nothing is running there, release it with: simgit unlock {}",
+             if nothing is running there, release it with: room unlock {}",
             pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
             path.display(),
             shell_quote(path)
         ),
-        // `unlock` clears only a lock a dead simgit process left.
+        // `unlock` clears only a lock a dead room process left.
         Refusal::Locked {
             path,
             holder: LockHolder::Git { reason },
             ..
         } if *step == Some(Step::Unlock) => format!(
-            "workspace is locked by Git{}, not by simgit: {}\n\
-             simgit unlock only clears its own locks; release this one with: \
+            "workspace is locked by Git{}, not by room: {}\n\
+             room unlock only clears its own locks; release this one with: \
              git worktree unlock {}",
             reason
                 .as_deref()
@@ -260,23 +260,23 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
         ),
         Refusal::Locked {
             path,
-            holder: LockHolder::Simgit { pid: Some(pid), .. },
+            holder: LockHolder::Room { pid: Some(pid), .. },
             ..
         } if *step == Some(Step::Unlock) => format!(
             "workspace is in use by a running command (pid {pid}): {}\n\
-             stop that process, then run simgit unlock again",
+             stop that process, then run room unlock again",
             path.display()
         ),
         Refusal::Locked {
             path,
             holder:
-                LockHolder::Simgit {
+                LockHolder::Room {
                     pid: Some(_),
                     alive: false,
                 },
             unfinished,
         } => {
-            let unlock = simgit_anywhere(main_checkout, &format!("unlock {}", shell_quote(path)));
+            let unlock = room_anywhere(main_checkout, &format!("unlock {}", shell_quote(path)));
             // Killed before it was populated: unlocking alone hands out a
             // worktree that reuse then refuses.
             let then = match unfinished {
@@ -300,7 +300,7 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
                         Some(branch) => branch.clone(),
                         None => shell_quote(path),
                     };
-                    format!("`simgit remove {spec} --discard-dirty`")
+                    format!("`room remove {spec} --discard-dirty`")
                 }
                 (Wording::Hook, _) => flag(wording, main_checkout, path, "--discard-dirty"),
             };
@@ -311,7 +311,7 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
                 (Some(Step::Remove), Wording::Cli) => "then remove it".to_owned(),
                 (Some(Step::Remove), Wording::Hook) => format!(
                     "then remove it with `{}`",
-                    simgit_anywhere(main_checkout, &format!("remove {}", shell_quote(path)))
+                    room_anywhere(main_checkout, &format!("remove {}", shell_quote(path)))
                 ),
                 _ => "then run again".to_owned(),
             };
@@ -327,7 +327,7 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
                 Wording::Cli => "pass --sparse with the directories to check out".to_owned(),
                 Wording::Hook => format!(
                     "drop its registration with `{}`, then create the worktree again",
-                    simgit_anywhere(main_checkout, &format!("remove {}", shell_quote(path)))
+                    room_anywhere(main_checkout, &format!("remove {}", shell_quote(path)))
                 ),
             };
             match refusal {
@@ -338,14 +338,14 @@ pub(crate) fn worded(refused: &Refused, wording: Wording) -> String {
             }
         }
         Refusal::BranchExists { branch } => format!(
-            "{refusal}\ncheck it out with: simgit add --attach {branch}, \
-             or run a command in it with: simgit run {branch} -- <command>"
+            "{refusal}\ncheck it out with: room add --attach {branch}, \
+             or run a command in it with: room run {branch} -- <command>"
         ),
         Refusal::BranchMissing { branch } => {
-            format!("{refusal}\ncreate it with: simgit add {branch}")
+            format!("{refusal}\ncreate it with: room add {branch}")
         }
         Refusal::BranchCheckedOut { branch, .. } => {
-            format!("{refusal}\nrun a command in it with: simgit run {branch} -- <command>")
+            format!("{refusal}\nrun a command in it with: room run {branch} -- <command>")
         }
         Refusal::Unmerged { .. } => {
             format!("{refusal}, or delete it with the work by adding --delete-unmerged")
@@ -398,7 +398,7 @@ mod tests {
         PathBuf::from("/repo main")
     }
 
-    const ANYWHERE: &str = "cd '/repo main' && simgit";
+    const ANYWHERE: &str = "cd '/repo main' && room";
 
     #[test]
     fn dirty_names_commit_and_discard() {
@@ -459,12 +459,12 @@ mod tests {
             holder,
             unfinished,
         };
-        let dead = LockHolder::Simgit {
+        let dead = LockHolder::Room {
             pid: Some(42),
             alive: false,
         };
-        let fact = "worktree is locked by a simgit process that is no longer running (pid 42): \
-                    /wt/a\nrelease the lock with `cd '/repo main' && simgit unlock /wt/a`";
+        let fact = "worktree is locked by a room process that is no longer running (pid 42): \
+                    /wt/a\nrelease the lock with `cd '/repo main' && room unlock /wt/a`";
         let (cli, hook) = both(locked(dead.clone(), false));
         assert_eq!(cli, fact);
         assert_eq!(hook, fact);
@@ -490,7 +490,7 @@ mod tests {
             "worktree is locked by Git: /wt/a\nrelease it with: git worktree unlock /wt/a"
         );
 
-        let live = LockHolder::Simgit {
+        let live = LockHolder::Room {
             pid: Some(42),
             alive: true,
         };
@@ -533,25 +533,25 @@ mod tests {
         assert!(
             worded(LockHolder::Git { reason: None }).starts_with("workspace is locked by Git: ")
         );
-        let dead = LockHolder::Simgit {
+        let dead = LockHolder::Room {
             pid: Some(42),
             alive: false,
         };
         assert_eq!(
             worded(dead),
-            "workspace is locked by a simgit process that is no longer running (pid 42): /wt/a b\n\
-             release the lock with: simgit unlock '/wt/a b'"
+            "workspace is locked by a room process that is no longer running (pid 42): /wt/a b\n\
+             release the lock with: room unlock '/wt/a b'"
         );
-        let live = LockHolder::Simgit {
+        let live = LockHolder::Room {
             pid: Some(42),
             alive: true,
         };
         assert_eq!(
             worded(live),
             "workspace is already in use by a running command (pid 42): /wt/a b\n\
-             if nothing is running there, release it with: simgit unlock '/wt/a b'"
+             if nothing is running there, release it with: room unlock '/wt/a b'"
         );
-        let unknown = LockHolder::Simgit {
+        let unknown = LockHolder::Room {
             pid: None,
             alive: true,
         };
@@ -571,16 +571,16 @@ mod tests {
         let (cli, _) = at(locked(git), Some(Step::Unlock));
         assert_eq!(
             cli,
-            "workspace is locked by Git (reason: reviewing), not by simgit: /wt/a b\n\
-             simgit unlock only clears its own locks; release this one with: \
+            "workspace is locked by Git (reason: reviewing), not by room: /wt/a b\n\
+             room unlock only clears its own locks; release this one with: \
              git worktree unlock '/wt/a b'"
         );
         let (cli, _) = at(locked(LockHolder::Git { reason: None }), Some(Step::Unlock));
         assert!(
-            cli.starts_with("workspace is locked by Git, not by simgit"),
+            cli.starts_with("workspace is locked by Git, not by room"),
             "{cli}"
         );
-        let live = LockHolder::Simgit {
+        let live = LockHolder::Room {
             pid: Some(42),
             alive: true,
         };
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(
             cli,
             "workspace is in use by a running command (pid 42): /wt/a b\n\
-             stop that process, then run simgit unlock again"
+             stop that process, then run room unlock again"
         );
         let error = anyhow::Error::from(Problem::Relocked {
             path: PathBuf::from("/wt/a"),
@@ -597,7 +597,7 @@ mod tests {
             links(&error, Wording::Cli),
             [
                 "workspace was locked again while it was being unlocked: /wt/a\n\
-              run simgit unlock again to see what holds it"
+              run room unlock again to see what holds it"
             ]
         );
     }
@@ -632,13 +632,10 @@ mod tests {
         assert_eq!(cli, format!("{fact} --discard-dirty"));
         assert_eq!(hook, hook_discard);
         let (cli, hook) = at(deleted(Some("agent/x")), Some(Step::Reattach));
-        assert_eq!(
-            cli,
-            format!("{fact} `simgit remove agent/x --discard-dirty`")
-        );
+        assert_eq!(cli, format!("{fact} `room remove agent/x --discard-dirty`"));
         assert_eq!(hook, hook_discard);
         let (cli, _) = at(deleted(None), Some(Step::Reattach));
-        assert_eq!(cli, format!("{fact} `simgit remove /wt/a --discard-dirty`"));
+        assert_eq!(cli, format!("{fact} `room remove /wt/a --discard-dirty`"));
     }
 
     #[test]
@@ -706,18 +703,18 @@ mod tests {
     }
 
     #[test]
-    fn branch_refusals_name_the_simgit_command_for_the_branch() {
+    fn branch_refusals_name_the_room_command_for_the_branch() {
         let branch = || "agent/x".to_owned();
         let pinned = [
             (
                 Refusal::BranchExists { branch: branch() },
                 "branch 'agent/x' already exists\n\
-                 check it out with: simgit add --attach agent/x, \
-                 or run a command in it with: simgit run agent/x -- <command>",
+                 check it out with: room add --attach agent/x, \
+                 or run a command in it with: room run agent/x -- <command>",
             ),
             (
                 Refusal::BranchMissing { branch: branch() },
-                "branch 'agent/x' does not exist\ncreate it with: simgit add agent/x",
+                "branch 'agent/x' does not exist\ncreate it with: room add agent/x",
             ),
             (
                 Refusal::BranchCheckedOut {
@@ -725,7 +722,7 @@ mod tests {
                     at: wt(),
                 },
                 "branch 'agent/x' is already checked out at /wt/a\n\
-                 run a command in it with: simgit run agent/x -- <command>",
+                 run a command in it with: room run agent/x -- <command>",
             ),
             (
                 Refusal::Unmerged { branch: branch() },
@@ -762,21 +759,21 @@ mod tests {
             (
                 Refusal::NotAWorktree { path: wt() },
                 "/wt/a is not a worktree of this repository, and it is not empty\n\
-                 simgit does not delete directories it does not manage; inspect it and \
+                 room does not delete directories it does not manage; inspect it and \
                  remove it yourself",
             ),
             (
                 Refusal::ClaimHeld {
                     what: Claim::Path(wt()),
                 },
-                "another simgit is already creating a worktree at /wt/a\n\
+                "another room process is already creating a worktree at /wt/a\n\
                  wait for it to finish, or allocate a different path",
             ),
             (
                 Refusal::ClaimHeld {
                     what: Claim::Branch("agent/x".to_owned()),
                 },
-                "another simgit is already creating a worktree for branch 'agent/x'\n\
+                "another room process is already creating a worktree for branch 'agent/x'\n\
                  wait for it to finish, then work in that worktree",
             ),
             (
@@ -826,7 +823,7 @@ mod tests {
                     path: PathBuf::from("/repo/.git/simgit/baselines/x"),
                 },
                 "cached baseline /repo/.git/simgit/baselines/x is incomplete; \
-                 run `simgit prune --all`",
+                 run `room prune --all`",
             ),
             (
                 Problem::NoWorktreeRoot {
@@ -848,7 +845,7 @@ mod tests {
             links(&error, Wording::Cli),
             [
                 "the worktree is removed, but branch agent/x was not deleted; \
-                 retry with `simgit remove agent/x --delete-branch`",
+                 retry with `room remove agent/x --delete-branch`",
                 "branch 'agent/x' is not fully merged",
             ]
         );
@@ -868,7 +865,7 @@ mod tests {
             links(&error, Wording::Cli),
             [
                 "detach failed overlay: busy; workspace retained for recovery; \
-                 the worktree is still locked; release it with: simgit unlock /wt/a",
+                 the worktree is still locked; release it with: room unlock /wt/a",
                 "worktree path already exists: /wt/a",
             ]
         );
@@ -887,7 +884,7 @@ mod tests {
         assert_eq!(
             links(&error, Wording::Cli),
             [
-                "the worktree is still locked; release it with: simgit unlock /wt/a: \
+                "the worktree is still locked; release it with: room unlock /wt/a: \
                  remove the lock: Permission denied",
                 "hook failed",
             ]

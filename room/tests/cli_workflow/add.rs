@@ -422,7 +422,7 @@ fn sparse_index_setting_stays_in_its_worktree() {
     // `git config index.sparse true` there silently changes the main checkout
     // and every other worktree. The sparse index must be scoped to the one
     // worktree that asked for it.
-    let root = std::env::temp_dir().join(format!("simgit-sparse-scope-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("room-sparse-scope-{}", uuid::Uuid::new_v4()));
     let repo = root.join("repo");
     for area in ["alpha", "beta"] {
         fs::create_dir_all(repo.join(area)).unwrap();
@@ -1677,7 +1677,7 @@ fn a_retained_overlay_keeps_its_allocation_lock() {
     assert!(stderr.contains("verify overlay worktree"), "{stderr}");
     let canonical = target.canonicalize().unwrap();
     assert!(
-        stderr.contains(&format!("simgit unlock {}", canonical.display())),
+        stderr.contains(&format!("room unlock {}", canonical.display())),
         "{stderr}"
     );
 
@@ -1726,7 +1726,7 @@ fn a_failed_gitlink_restore_keeps_the_allocation_lock() {
     assert!(stderr.contains("verify overlay worktree"), "{stderr}");
     let canonical = target.canonicalize().unwrap();
     assert!(
-        stderr.contains(&format!("simgit unlock {}", canonical.display())),
+        stderr.contains(&format!("room unlock {}", canonical.display())),
         "{stderr}"
     );
     let registrations = fixture.repo.join(".git/worktrees");
@@ -1840,7 +1840,7 @@ fn a_failing_hook_stays_the_cause_when_unlock_fails_too() {
         stderr.contains("simulated hook failure"),
         "cause lost: {stderr}"
     );
-    assert!(stderr.contains("simgit unlock"), "{stderr}");
+    assert!(stderr.contains("room unlock"), "{stderr}");
 }
 
 /// When marking an allocation ephemeral fails, the marker is the cause and
@@ -1981,7 +1981,7 @@ fn an_allocation_waiting_for_a_baseline_build_says_so() {
     stderr.read_line(&mut notice).unwrap();
     fs::write(&release, "").unwrap();
     assert!(
-        notice.contains("waiting for another simgit to build the baseline"),
+        notice.contains("waiting for another room process to build the baseline"),
         "{notice:?}"
     );
     success(&first.wait_with_output().unwrap());

@@ -1,16 +1,16 @@
-//! Errors. A refusal is a decision simgit made to protect work or state, and
+//! Errors. A refusal is a decision room made to protect work or state, and
 //! carries the facts a caller needs to word its own way forward; its message
-//! states the fact and names no simgit flag or command. Anything else (a `git`
+//! states the fact and names no room flag or command. Anything else (a `git`
 //! failure, an I/O error) is an error without a refusal.
 
 use super::{shell_quote, RepoContext};
 use std::fmt;
 use std::path::PathBuf;
 
-/// An error from a simgit operation.
+/// An error from a room operation.
 pub struct Error(anyhow::Error);
 
-/// The result of a simgit operation.
+/// The result of a room operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
@@ -24,7 +24,7 @@ impl Error {
         &self.0
     }
 
-    /// The refusal behind this error, if simgit refused rather than failed.
+    /// The refusal behind this error, if room refused rather than failed.
     pub fn refusal(&self) -> Option<&Refusal> {
         refusal_of(&self.0)
     }
@@ -35,12 +35,12 @@ pub(crate) fn refusal_of(error: &anyhow::Error) -> Option<&Refusal> {
     refused_of(error).map(|refused| &refused.refusal)
 }
 
-/// `refusal_of` with what travels with the refusal inside simgit.
+/// `refusal_of` with what travels with the refusal inside room.
 pub(crate) fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
     error.chain().find_map(|cause| cause.downcast_ref())
 }
 
-/// A refusal as it travels inside simgit, with what the CLI layer needs to
+/// A refusal as it travels inside room, with what the CLI layer needs to
 /// word the way forward and a library caller already knows: the repository
 /// and the operation that refused.
 #[derive(Debug)]
@@ -113,7 +113,7 @@ pub(crate) enum Step {
     Reattach,
     /// Handing out an existing worktree to work in.
     Reuse,
-    /// Clearing a lock simgit left behind.
+    /// Clearing a lock room left behind.
     Unlock,
     /// Taking the in-use lock, as `run` does.
     Lock,
@@ -126,11 +126,12 @@ pub enum LockHolder {
     /// Git's own lock (`git worktree lock`), with the reason it was given.
     #[non_exhaustive]
     Git { reason: Option<String> },
-    /// A simgit process: `pid` is `None` for a lock written before simgit
-    /// recorded one, and `alive` whether that process still runs; `false`
-    /// without a pid, since there is nothing to check and `unlock` clears it.
+    /// A room (or, before the rename, simgit) process: `pid` is `None` for a
+    /// lock written before simgit recorded one, and `alive` whether that
+    /// process still runs; `false` without a pid, since there is nothing to
+    /// check and `unlock` clears it.
     #[non_exhaustive]
-    Simgit { pid: Option<i32>, alive: bool },
+    Room { pid: Option<i32>, alive: bool },
 }
 
 /// What an allocation holds while it creates a worktree, so that a second one
@@ -142,7 +143,7 @@ pub enum Claim {
     Branch(String),
 }
 
-/// A decision simgit made to protect work or state.
+/// A decision room made to protect work or state.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Refusal {
@@ -208,7 +209,7 @@ pub enum Refusal {
     /// The branch is already checked out, `at` that worktree.
     #[non_exhaustive]
     BranchCheckedOut { branch: String, at: PathBuf },
-    /// The main checkout is not a worktree simgit removes.
+    /// The main checkout is not a worktree room removes.
     #[non_exhaustive]
     MainCheckout { path: PathBuf },
     /// The worktree is detached, so it has no branch to delete.
@@ -220,7 +221,7 @@ pub enum Refusal {
     /// Deleting the branch would drop commits no other branch has.
     #[non_exhaustive]
     Unmerged { branch: String },
-    /// The branch is `main` or `master`, which simgit never deletes.
+    /// The branch is `main` or `master`, which room never deletes.
     #[non_exhaustive]
     PrimaryBranch { branch: String },
     /// Another allocation is creating a worktree with this path or branch.
@@ -228,7 +229,7 @@ pub enum Refusal {
     ClaimHeld { what: Claim },
     /// Copy-on-write was required, and no method for it is available.
     CowUnavailable,
-    /// A newer simgit wrote this repository's simgit state in format `found`;
+    /// A newer room wrote this repository's room state in format `found`;
     /// this one knows formats up to `known`.
     #[non_exhaustive]
     UnknownFormat { found: u32, known: u32 },
@@ -259,16 +260,16 @@ impl fmt::Display for Refusal {
                     path.display(),
                     shell_quote(path)
                 ),
-                LockHolder::Simgit {
+                LockHolder::Room {
                     pid: Some(pid),
                     alive: false,
                 } => write!(
                     f,
-                    "worktree is locked by a simgit process that is no longer running \
+                    "worktree is locked by a room process that is no longer running \
                      (pid {pid}): {}",
                     path.display()
                 ),
-                LockHolder::Simgit { .. } => write!(
+                LockHolder::Room { .. } => write!(
                     f,
                     "worktree is locked (a command may be running): {}",
                     path.display()
@@ -338,7 +339,7 @@ impl fmt::Display for Refusal {
             Refusal::NotAWorktree { path } => write!(
                 f,
                 "{} is not a worktree of this repository, and it is not empty\n\
-                 simgit does not delete directories it does not manage; inspect it and \
+                 room does not delete directories it does not manage; inspect it and \
                  remove it yourself",
                 path.display()
             ),
@@ -354,7 +355,7 @@ impl fmt::Display for Refusal {
                 what: Claim::Path(path),
             } => write!(
                 f,
-                "another simgit is already creating a worktree at {}\n\
+                "another room process is already creating a worktree at {}\n\
                  wait for it to finish, or allocate a different path",
                 path.display()
             ),
@@ -362,7 +363,7 @@ impl fmt::Display for Refusal {
                 what: Claim::Branch(branch),
             } => write!(
                 f,
-                "another simgit is already creating a worktree for branch '{branch}'\n\
+                "another room process is already creating a worktree for branch '{branch}'\n\
                  wait for it to finish, then work in that worktree"
             ),
             Refusal::CowUnavailable => write!(
@@ -372,8 +373,8 @@ impl fmt::Display for Refusal {
             ),
             Refusal::UnknownFormat { found, known } => write!(
                 f,
-                "this repository's simgit state is format {found}; this simgit ({}) knows \
-                 up to {known}; upgrade simgit",
+                "this repository's room state is format {found}; room {} knows formats \
+                 up to {known}; upgrade room",
                 env!("CARGO_PKG_VERSION")
             ),
         }
@@ -422,7 +423,7 @@ fn unreached_head(
 }
 
 /// An error that is not a refusal, whose way out the CLI layer names in its
-/// own terms: a flag or a simgit command, where this message names neither.
+/// own terms: a flag or a room command, where this message names neither.
 #[derive(Debug)]
 pub(crate) enum Problem {
     /// Overlay worktrees cannot be sparse.
@@ -638,9 +639,9 @@ impl std::error::Error for AlsoFailed {
 mod tests {
     use super::*;
 
-    // A library caller shows these as they are: no simgit flag or command.
+    // A library caller shows these as they are: no room flag or command.
     #[test]
-    fn problems_name_no_simgit_flag_or_command() {
+    fn problems_name_no_room_flag_or_command() {
         let problems = [
             Problem::SparseOverlay,
             Problem::CheckoutWithoutCow,
@@ -688,7 +689,7 @@ mod tests {
         ];
         for problem in problems {
             let text = problem.to_string();
-            assert!(!text.contains("--") && !text.contains("simgit "), "{text}");
+            assert!(!text.contains("--") && !text.contains("room "), "{text}");
         }
     }
 }

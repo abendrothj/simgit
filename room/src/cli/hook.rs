@@ -1,4 +1,4 @@
-//! `simgit hook <provider>`: adapt an agent harness's hook payload to simgit.
+//! `room hook <provider>`: adapt an agent harness's hook payload to room.
 
 use crate::worktree::add::release_allocation_lock;
 use crate::worktree::error::{Refusal, Refused};
@@ -23,7 +23,7 @@ pub struct WorktreeHook {
     /// Harness whose hook payload arrives on stdin.
     provider: HookProvider,
 
-    /// Refuse to run on a simgit older than this X.Y.Z version.
+    /// Refuse to run on a room older than this X.Y.Z version.
     #[arg(long)]
     requires: String,
 
@@ -64,11 +64,11 @@ pub fn hook(args: WorktreeHook, json: bool) -> Result<()> {
     }
 }
 
-/// Refuse to run when this simgit is older than `required`.
+/// Refuse to run when this room is older than `required`.
 fn require_version(required: &str) -> Result<()> {
     let running = env!("CARGO_PKG_VERSION");
     if !version_at_least(running, required)? {
-        bail!("simgit hook requires simgit >= {required}, found {running}");
+        bail!("room hook requires room >= {required}, found {running}");
     }
     Ok(())
 }
@@ -127,8 +127,7 @@ fn version_at_least(running: &str, required: &str) -> Result<bool> {
     }
     let required = parse(required)
         .with_context(|| format!("--requires must be a version like 1.2.3, got `{required}`"))?;
-    let running =
-        parse(running).with_context(|| format!("unparsable simgit version `{running}`"))?;
+    let running = parse(running).with_context(|| format!("unparsable room version `{running}`"))?;
     Ok(running >= required)
 }
 
@@ -241,7 +240,7 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     // One deleted by hand is created again at its path, as `run` does.
     let path = match resolve_registered(&repo, &branch, &options, claim, registered)? {
         Resolved::Existing(path) => {
-            // An overlay whose mount is gone is not reattached: `simgit repair`
+            // An overlay whose mount is gone is not reattached: `room repair`
             // remounts it.
             let resolved = path
                 .canonicalize()
@@ -431,14 +430,14 @@ fn on_subagent_stop(payload: &serde_json::Value) -> Result<()> {
 
 fn subagent_stop_note(error: &anyhow::Error) -> String {
     format!(
-        "simgit: SubagentStop: {}",
+        "room: SubagentStop: {}",
         super::one_line(&super::render::links(error, super::render::Wording::Hook).join(": "))
     )
 }
 
 fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
     // Every subagent stop runs this: one without an id, or outside any
-    // repository, names no simgit worktree, so it has nothing to report. A
+    // repository, names no room worktree, so it has nothing to report. A
     // `.git` Git refuses is a repository, and its refusal is worth the line.
     let Some(id) = payload["agent_id"].as_str() else {
         return Ok(());
@@ -550,7 +549,7 @@ mod tests {
 
     #[test]
     fn unreached_check_counts_the_branch_while_it_is_checked_out() {
-        let root = std::env::temp_dir().join(format!("simgit-hook-unit-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-hook-unit-{}", uuid::Uuid::new_v4()));
         let main = root.join("main");
         let linked = root.join("linked");
         std::fs::create_dir_all(&main).expect("mkdir");
@@ -587,7 +586,7 @@ mod tests {
     /// rename is still the hook's after its agent switched branches.
     #[test]
     fn simgit_s_old_allocation_path_stays_the_hooks() {
-        let root = std::env::temp_dir().join(format!("simgit-hook-unit-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-hook-unit-{}", uuid::Uuid::new_v4()));
         let main = root.join("main");
         std::fs::create_dir_all(&main).expect("mkdir");
         git(&main, &["init", "-q"]);

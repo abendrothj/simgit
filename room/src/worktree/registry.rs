@@ -189,7 +189,7 @@ fn is_registered_worktree(repo: &RepoContext, entries: &[WorktreeEntry], path: &
 
 /// Whether a worktree's directory is gone while its registration stays: what
 /// `rm -rf` leaves. An unreadable path is not gone, and neither is an overlay,
-/// which `simgit repair` remounts from the state it keeps elsewhere.
+/// which `room repair` remounts from the state it keeps elsewhere.
 pub(crate) fn registration_gone(repo: &RepoContext, path: &Path) -> bool {
     matches!(path.try_exists(), Ok(false)) && overlay::state(repo, path).is_none()
 }
@@ -225,8 +225,8 @@ pub struct Worktree {
     pub main: bool,
     pub bare: bool,
     pub ephemeral: bool,
-    /// How simgit populated it; `None` for the main checkout and for
-    /// worktrees simgit did not create.
+    /// How room populated it; `None` for the main checkout and for
+    /// worktrees room did not create.
     pub mode: Option<Mode>,
     /// Time since it was last touched: its index's modification time, else
     /// its directory's; `Duration::MAX` when neither can be read.
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(lock.reason.as_deref(), Some(text.as_str()));
         let pid = Some(dead_pid);
         let alive = false;
-        assert_eq!(lock.holder, Some(LockHolder::Simgit { pid, alive }));
+        assert_eq!(lock.holder, Some(LockHolder::Room { pid, alive }));
 
         let worktree = find(&gone);
         assert!(worktree.gone && worktree.prunable.is_some());

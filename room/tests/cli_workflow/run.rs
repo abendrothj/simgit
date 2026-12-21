@@ -271,7 +271,7 @@ fn run_keeps_the_child_status_when_release_fails() {
         stderr.contains("could not unlock worktree"),
         "stderr: {stderr}"
     );
-    assert!(stderr.contains("simgit unlock"), "stderr: {stderr}");
+    assert!(stderr.contains("room unlock"), "stderr: {stderr}");
 }
 
 /// A `run` whose command blocks until `release` exists. The release file is
@@ -417,7 +417,7 @@ fn wait_with_deadline(child: &mut std::process::Child) -> std::process::ExitStat
         }
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
-            panic!("simgit run did not exit");
+            panic!("room run did not exit");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -575,7 +575,7 @@ fn run_refuses_a_half_made_worktree_after_unlock() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     let main = fixture.repo.canonicalize().unwrap();
     let discard = format!(
-        "cd {} && simgit remove {} --discard-dirty",
+        "cd {} && room remove {} --discard-dirty",
         main.display(),
         path.display()
     );
@@ -680,7 +680,7 @@ fn run_refuses_to_reattach_a_deleted_worktree_holding_staged_work() {
     assert!(message.contains("still holds staged changes"), "{message}");
     assert!(message.contains("diff --cached --stat"), "{message}");
     assert!(
-        message.contains("`simgit remove chat/test --discard-dirty`"),
+        message.contains("`room remove chat/test --discard-dirty`"),
         "{message}"
     );
     assert!(!fixture.worktree.exists());
@@ -859,7 +859,7 @@ fn run_refuses_to_reattach_a_locked_deleted_worktree_with_gits_reason() {
     assert!(!refused.status.success(), "{message}");
     assert!(message.contains("usb"), "{message}");
     assert!(message.contains("git worktree unlock"), "{message}");
-    assert!(!message.contains("simgit remove"), "{message}");
+    assert!(!message.contains("room remove"), "{message}");
     assert!(registered_head(&fixture, &fixture.worktree).is_some());
 }
 

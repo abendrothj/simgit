@@ -96,7 +96,7 @@ fn prune_json_reports_kept_registrations_in_its_output() {
     assert!(failed.stdout.is_empty());
     let stderr = String::from_utf8(failed.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
-    assert!(stderr.contains("retry `simgit prune --all`"), "{stderr}");
+    assert!(stderr.contains("retry `room prune --all`"), "{stderr}");
 
     drop(lock);
     let pruned = fixture.run(&["--json", "prune"]);
@@ -132,7 +132,7 @@ fn prune_reports_the_stale_registrations_it_cleared() {
     };
 
     fixture.create(&[]);
-    // What a user does by hand instead of `simgit remove`.
+    // What a user does by hand instead of `room remove`.
     fs::remove_dir_all(&fixture.worktree).unwrap();
     let human = fixture.run(&["prune"]);
     success(&human);
@@ -423,8 +423,8 @@ fn a_newer_state_format_is_refused_with_its_versions() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains(&format!(
-                "this repository's simgit state is format 2; this simgit ({}) knows up to 1; \
-                 upgrade simgit",
+                "this repository's room state is format 2; room {} knows formats up to 1; \
+                 upgrade room",
                 env!("CARGO_PKG_VERSION")
             )),
             "{args:?}: {stderr}"

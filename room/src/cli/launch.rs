@@ -70,7 +70,7 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
             _ => None,
         },
     };
-    // A launcher killed outright leaves its lock in place; `simgit unlock`
+    // A launcher killed outright leaves its lock in place; `room unlock`
     // clears it, and refuses while the recorded launcher process is still alive.
     let (branch, workspace) = match args.branch {
         Some(branch) => {
@@ -113,7 +113,7 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
     // The child's outcome matters more than a lock that would not come off.
     if let Err(error) = lock.release() {
         eprintln!(
-            "could not unlock worktree: {error:#}\nrelease it with: simgit unlock {}",
+            "could not unlock worktree: {error:#}\nrelease it with: room unlock {}",
             shell_quote(&target)
         );
     }
@@ -153,7 +153,7 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
         }
     };
     if !status.success() {
-        // Collapsing every failure to 1 defeats `simgit run … && git merge …`
+        // Collapsing every failure to 1 defeats `room run … && git merge …`
         // and hides a child shell's 127. The lock is released and nothing
         // else is outstanding, so this process can adopt the child's status;
         // the retained-workspace notice stays on stderr.
@@ -301,21 +301,21 @@ fn child_exit_code(status: &ExitStatus) -> i32 {
 fn pick_worktree(repo: &RepoContext, options: &ReuseOptions) -> Result<(Option<String>, Resolved)> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         bail!(
-            "workspace selection requires a terminal; pass a branch: simgit run <branch> -- <command>"
+            "workspace selection requires a terminal; pass a branch: room run <branch> -- <command>"
         );
     }
     let entries = list_in(repo)?;
     if entries.is_empty() {
-        bail!("no workspaces found; create one with simgit run <branch> -- <command>");
+        bail!("no workspaces found; create one with room run <branch> -- <command>");
     }
     eprintln!("Choose a workspace:");
-    // An overlay's directory is remountable (not `gone`), and a live simgit
+    // An overlay's directory is remountable (not `gone`), and a live room
     // process's lock means it is populating the directory.
     let missing = |entry: &Worktree| {
         let populating = matches!(
             entry.lock,
             Some(Lock {
-                holder: Some(LockHolder::Simgit {
+                holder: Some(LockHolder::Room {
                     pid: Some(_),
                     alive: true
                 }),

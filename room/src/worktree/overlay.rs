@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn overlay_health_requires_the_view_to_reflect_upperdir_data() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("simgit-overlay-health-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-overlay-health-{}", Uuid::new_v4()));
         let upper = root.join("upper");
         let view = root.join("view");
         fs::create_dir_all(upper.join("nested"))?;

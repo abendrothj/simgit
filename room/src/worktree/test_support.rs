@@ -100,7 +100,7 @@ pub(crate) fn isolate_git_config() {
     ONCE.call_once(|| {
         std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-        std::env::set_var("HOME", std::env::temp_dir().join("simgit-test-no-home"));
+        std::env::set_var("HOME", std::env::temp_dir().join("room-test-no-home"));
         std::env::remove_var("XDG_CONFIG_HOME");
         // Where fuse-overlayfs is installed `Repo::add` mounts an overlay, and
         // these tests delete worktrees by hand, which a live mount refuses.
@@ -114,7 +114,7 @@ pub(crate) fn isolate_git_config() {
 impl Fixture {
     pub(crate) fn new() -> Result<Self> {
         isolate_git_config();
-        let root = std::env::temp_dir().join(format!("simgit-worktree-test-{}", Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-worktree-test-{}", Uuid::new_v4()));
         fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
         let repo = root.join("repo");

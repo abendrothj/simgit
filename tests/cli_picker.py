@@ -91,7 +91,7 @@ def listing(repo):
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="simgit-picker-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="room-picker-") as temporary:
         root = Path(temporary).resolve()
         repo = root / "repo"
         repo.mkdir()

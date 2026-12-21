@@ -1,11 +1,11 @@
-//! # simgit — native copy-on-write Git worktrees
+//! # room — native copy-on-write Git worktrees
 //!
 //! Real linked Git worktrees whose unchanged files share an immutable baseline
 //! through filesystem copy-on-write (APFS `clonefile`, Linux reflink), with an
 //! ordinary checkout when the filesystem cannot clone. No daemon and no
 //! server: Git owns the refs, the filesystem owns the data.
 //!
-//! This crate is the library under the `simgit` command line, whose layer is
+//! This crate is the library under the `room` command line, whose layer is
 //! the `cli` module behind the default `cli` feature. To link the library
 //! alone:
 //!
@@ -44,7 +44,7 @@
 //!   created, only when that loses nothing; otherwise it says why it kept them.
 //! - [`Repo::list`] lists every worktree: branch, mode, lock, and whether its
 //!   directory is gone.
-//! - [`Repo::unlock`] clears a lock a simgit process left when it died.
+//! - [`Repo::unlock`] clears a lock a room process left when it died.
 //! - [`doctor`] reports what a directory's filesystem, and its repository if
 //!   it is in one, are ready for.
 //! - [`Repo::reuse_or_add`] hands out a branch's worktree, reusing the one
@@ -61,7 +61,7 @@
 //!
 //! ## Errors
 //!
-//! Every operation returns [`Error`]. [`Error::refusal`] is `Some` when simgit
+//! Every operation returns [`Error`]. [`Error::refusal`] is `Some` when room
 //! declined in order to protect work or state, as a typed [`Refusal`] whose
 //! message states the fact and names no flag; the fix in your own terms is
 //! yours to word. Without a refusal it is a failure (`git`, I/O), its message
@@ -70,11 +70,13 @@
 //! ## Contract
 //!
 //! - Pass absolute paths: `add`, `remove`, `remove_if_unchanged`, `lock` and
-//!   `reuse_or_add` refuse relative ones. No operation changes the current directory, prints, or
-//!   exits. The current directory is read only to resolve a relative
-//!   `SIMGIT_WORKTREE_ROOT`, or a relative directory given to `discover`.
-//! - These environment variables are read: `SIMGIT_POPULATE`,
-//!   `SIMGIT_WORKTREE_ROOT`, `SIMGIT_REQUIRE_REFLINK`, Git's own configuration
+//!   `reuse_or_add` refuse relative ones. No operation changes the current
+//!   directory, prints, or exits. The current directory is read only to
+//!   resolve a relative `ROOM_WORKTREE_ROOT`, or a relative directory given to
+//!   `discover`.
+//! - These environment variables are read: `ROOM_POPULATE` and
+//!   `ROOM_WORKTREE_ROOT` (each falling back to its name before the rename,
+//!   `SIMGIT_POPULATE` and `SIMGIT_WORKTREE_ROOT`), Git's own configuration
 //!   lookup, and `PATH` for `fuse-overlayfs`.
 //! - [`Repo`] is `Send + Sync`. Concurrent operations are serialized by file
 //!   locks held per open file, so two threads conflict exactly as two
@@ -86,8 +88,8 @@
 //! - `gc` is a sweep of the whole repository: with a short
 //!   [`GcOptions::older_than`] it can reap a clean worktree another caller is
 //!   about to start work in. Run it as maintenance, not after each job.
-//! - Every operation first checks the format of the repository's simgit
-//!   state, one file read, and refuses one written by a newer simgit with
+//! - Every operation first checks the format of the repository's room
+//!   state, one file read, and refuses one written by a newer room with
 //!   [`Refusal::UnknownFormat`]. A long-lived [`Repo`] is checked again on
 //!   each call.
 //! - Public types are `#[non_exhaustive]`: new fields and variants are not

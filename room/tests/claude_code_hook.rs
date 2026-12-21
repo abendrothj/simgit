@@ -12,7 +12,7 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", std::env::temp_dir().join("simgit-test-no-home"))
+        .env("HOME", std::env::temp_dir().join("room-test-no-home"))
         .env_remove("XDG_CONFIG_HOME")
         // Their names before the rename, which room still reads.
         .env_remove("SIMGIT_POPULATE")
@@ -42,8 +42,7 @@ struct HookFixture {
 
 impl HookFixture {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("simgit-claude-hook-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("room-claude-hook-{}", uuid::Uuid::new_v4()));
         let repo = root.join("repo");
         fs::create_dir_all(&repo).expect("create repository");
         git(&repo, &["init", "-q"]);
@@ -220,7 +219,7 @@ fn requires_is_checked_before_unknown_flags() {
         let text = stderr(&output);
         assert_eq!(text.lines().count(), 1, "{args:?}: {text}");
         assert!(
-            text.contains("requires simgit >= 99.0.0")
+            text.contains("requires room >= 99.0.0")
                 && text.contains(&format!("found {}", env!("CARGO_PKG_VERSION"))),
             "{args:?}: {text}"
         );
@@ -457,7 +456,7 @@ fn create_never_returns_the_main_checkout() {
     assert!(output.stdout.is_empty());
 }
 
-/// `simgit run <branch>` running a command that blocks until a release file
+/// `room run <branch>` running a command that blocks until a release file
 /// appears, so the worktree stays run-locked exactly as long as the test
 /// needs. The marker files live outside the worktree: inside it they would be
 /// uncommitted changes, and the hook would refuse for that reason instead. The
@@ -493,7 +492,7 @@ impl LockedRun {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn simgit run");
+            .expect("spawn room run");
         let mut locked = None;
         for _ in 0..400 {
             let listing = git(&fixture.repo, &["worktree", "list", "--porcelain"]);
@@ -522,10 +521,10 @@ impl LockedRun {
         panic!("the command never started in {}", run.path.display());
     }
 
-    /// Let the command exit and wait for `simgit run` to release the lock.
+    /// Let the command exit and wait for `room run` to release the lock.
     fn finish(&mut self) {
         fs::write(&self.release, "").expect("write release");
-        self.runner.wait().expect("wait for simgit run");
+        self.runner.wait().expect("wait for room run");
     }
 }
 
@@ -574,7 +573,7 @@ fn main_checkout(fixture: &HookFixture) -> PathBuf {
 /// `simgit <arguments>` as a recovery hint spells it, to be run from anywhere.
 fn hint(fixture: &HookFixture, arguments: &str) -> String {
     format!(
-        "cd {} && simgit {arguments}",
+        "cd {} && room {arguments}",
         main_checkout(fixture).display()
     )
 }
@@ -851,7 +850,7 @@ fn created_worktree_is_persistent() {
         .current_dir(&fixture.repo)
         .args(["--json", "list"])
         .output()
-        .expect("run simgit list");
+        .expect("run room list");
     let entries: Value = serde_json::from_slice(&listing.stdout).expect("list json");
     let entry = entries
         .as_array()
@@ -1230,7 +1229,7 @@ fn prune_deletes_the_fetch_refs_of_a_killed_create() {
         .current_dir(&fixture.repo)
         .arg("prune")
         .output()
-        .expect("run simgit prune");
+        .expect("run room prune");
     assert!(pruned.status.success(), "{}", stderr(&pruned));
     let mut kept: Vec<String> = refs().lines().map(str::to_owned).collect();
     kept.sort();
@@ -1364,7 +1363,7 @@ fn create_refuses_a_non_cone_sparse_worktree_deleted_by_hand_with_a_hook_recover
     assert_eq!(note.lines().count(), 1, "{note}");
     assert!(!note.contains("pass --sparse"), "{note}");
     assert!(
-        note.contains(&format!("&& simgit remove {}", path.display())),
+        note.contains(&format!("&& room remove {}", path.display())),
         "{note}"
     );
     assert!(registered(&fixture.repo, &path));
@@ -1375,7 +1374,7 @@ fn create_refuses_a_non_cone_sparse_worktree_deleted_by_hand_with_a_hook_recover
         .arg("remove")
         .arg(&path)
         .output()
-        .expect("run simgit remove");
+        .expect("run room remove");
     assert!(removed.status.success(), "{}", stderr(&removed));
     create_worktree(&fixture, "sparse");
 }
@@ -1398,7 +1397,7 @@ fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
         .env("ROOM_POPULATE", "checkout")
         .args(["--json", "add", "other/x"])
         .output()
-        .expect("simgit add");
+        .expect("room add");
     assert!(output.status.success(), "{}", stderr(&output));
     let added: Value = serde_json::from_slice(&output.stdout).expect("json");
     let path = PathBuf::from(added["path"].as_str().expect("path"));
@@ -1423,7 +1422,7 @@ fn remove_refuses_a_detached_worktree_not_at_a_hook_path() {
         .env("ROOM_POPULATE", "checkout")
         .args(["--json", "add", "--detach"])
         .output()
-        .expect("simgit add");
+        .expect("room add");
     assert!(output.status.success(), "{}", stderr(&output));
     let added: Value = serde_json::from_slice(&output.stdout).expect("json");
     let path = PathBuf::from(added["path"].as_str().expect("path"));
@@ -2287,10 +2286,7 @@ fn stop_reports_a_repository_git_refuses() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let complaint = stderr(&output);
     assert_eq!(complaint.lines().count(), 1, "{complaint}");
-    assert!(
-        complaint.starts_with("simgit: SubagentStop: "),
-        "{complaint}"
-    );
+    assert!(complaint.starts_with("room: SubagentStop: "), "{complaint}");
 }
 
 /// A payload without an `agent_id` names no subagent worktree: nothing to do,
@@ -2611,7 +2607,7 @@ fn every_event_refuses_a_newer_state_format() {
     let path = create_worktree(&fixture, "agent-a1");
     fs::create_dir_all(fixture.repo.join(".git/simgit")).expect("mkdir");
     fs::write(fixture.repo.join(".git/simgit/format"), "2\n").expect("write format");
-    let refusal = "this repository's simgit state is format 2";
+    let refusal = "this repository's room state is format 2";
 
     let create = fixture.hook(&[], create_payload("s2", &fixture.repo));
     assert_ne!(create.status.code(), Some(0));

@@ -53,7 +53,7 @@ pub struct Workspace {
 }
 
 impl Repo {
-    /// Hand out `branch`'s worktree to work in, locked as in use, as `simgit
+    /// Hand out `branch`'s worktree to work in, locked as in use, as `room
     /// run` does before it starts its command: the worktree registered for
     /// `branch`; one deleted by hand, created again where it was when that
     /// loses nothing; or a new one, attached to `branch` if it exists and on a

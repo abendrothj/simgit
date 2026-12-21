@@ -16,7 +16,7 @@ pub(super) fn worktree_lock_path(repo: &RepoContext, target: &Path) -> Result<Pa
         return Ok(admin.join("locked"));
     }
     // Git cannot lock its main worktree, which it already refuses to remove.
-    // Use a separate marker there only to serialize simgit launches.
+    // Use a separate marker there only to serialize room launches.
     if target.join(".git").exists() && worktree_admin_dir(target)? == repo.common_git_dir {
         return Ok(repo.common_git_dir.join("simgit-run.lock"));
     }
@@ -68,7 +68,7 @@ pub(super) fn holder_at(repo: &RepoContext, path: &Path) -> Result<Option<LockHo
         // A killed `run` or allocation leaves its lock naming a dead pid.
         Ok(contents) => {
             let pid = lock_owner_pid(&contents);
-            LockHolder::Simgit {
+            LockHolder::Room {
                 pid,
                 alive: pid.is_some_and(process_alive),
             }
@@ -162,7 +162,7 @@ fn is_own_lock(contents: &str) -> bool {
     contents.starts_with("room:") || contents.starts_with("simgit:")
 }
 
-/// The process id recorded in a lock file. Locks written before simgit
+/// The process id recorded in a lock file. Locks written before room
 /// recorded one have an unknown owner, and clearing those cannot be refused.
 pub(super) fn lock_owner_pid(contents: &str) -> Option<i32> {
     let rest = contents.split_once("(pid ")?.1;
@@ -185,7 +185,7 @@ pub(crate) fn process_alive(pid: i32) -> bool {
     std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
 }
 
-/// The process named by a `<pid><separator><uuid>` token exactly as simgit
+/// The process named by a `<pid><separator><uuid>` token exactly as room
 /// writes one: a temporary file's with `.`, a fetch ref's with `-`. Anything
 /// else names no process, so it is never taken for a dead one's.
 pub(crate) fn temp_owner(token: &str, separator: char) -> Option<i32> {
@@ -263,7 +263,7 @@ impl WorktreeLock {
         let path = worktree_lock_path(repo, target)?;
         // Published complete: a lock created empty and then written reads, for
         // an instant, as Git's lock with no reason, which is refused as not
-        // simgit's. The pending file sits beside the lock so the link is local.
+        // room's. The pending file sits beside the lock so the link is local.
         let pending = pending_path(&path)?;
         let linked =
             fs::write(&pending, lock_contents()).and_then(|()| publish_lock(&pending, &path));
@@ -273,7 +273,7 @@ impl WorktreeLock {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 // A lock released since the link failed is still refused, as
                 // one held by a command whose pid is unknown.
-                let holder = holder_at(repo, &path)?.unwrap_or(LockHolder::Simgit {
+                let holder = holder_at(repo, &path)?.unwrap_or(LockHolder::Room {
                     pid: None,
                     alive: false,
                 });
@@ -465,7 +465,7 @@ impl BaselineBuildClaim {
             Err(fs::TryLockError::WouldBlock) => {
                 if let Some(notice) = super::NOTICE.get() {
                     notice(&format!(
-                        "waiting for another simgit to build the baseline for {commit}"
+                        "waiting for another room process to build the baseline for {commit}"
                     ));
                 }
                 file.lock().with_context(context)?;
@@ -480,7 +480,7 @@ impl BaselineBuildClaim {
 ///
 /// While `git worktree add` registers a worktree its admin directory is
 /// half-written, and any Git command that reads every registration then dies
-/// with "failed to read .../commondir". simgit holds this exclusively around
+/// with "failed to read .../commondir". room holds this exclusively around
 /// `git worktree add` and `prune`, and shared around the quick Git commands
 /// that read all registrations (`list`, `branch -d`), each only for that one
 /// command. `worktree remove` and `fetch` can take seconds, so they run
@@ -608,7 +608,7 @@ pub struct Unlocked {
 }
 
 impl Repo {
-    /// Lock a worktree as in use, as `simgit run` does while its command
+    /// Lock a worktree as in use, as `room run` does while its command
     /// runs. Until the guard is dropped, `gc` skips the worktree and `remove`
     /// refuses it. The lock names this process, so `unlock` refuses it while
     /// the process runs and clears it once the process has died. A worktree
@@ -633,7 +633,7 @@ impl Repo {
         .map_err(crate::worktree::Error::new)
     }
 
-    /// Clear a lock a simgit process left behind when it died. A lock whose
+    /// Clear a lock a room process left behind when it died. A lock whose
     /// process still runs, and Git's own lock, are refused. A target that is
     /// not locked, or no longer exists, is no error: `Unlocked` says so.
     pub fn unlock(&self, target: &Target) -> crate::worktree::Result<Unlocked> {
@@ -659,10 +659,10 @@ pub(crate) fn unlock_reference(repo: &Repo, reference: Option<&str>) -> Result<U
     unlock_resolved(repo, lookup_worktree_target(repo, reference)?)
 }
 
-/// The lock simgit itself left behind: the `run` lock of a killed launcher or
+/// The lock room itself left behind: the `run` lock of a killed launcher or
 /// the allocation lock of a killed `add`. A lock Git holds for someone else
 /// (`git worktree lock`) is refused, whatever it says, because it names no
-/// simgit process to have died.
+/// room process to have died.
 ///
 /// The lock names the process, so this refuses while that process is alive:
 /// the fix then is to stop it, not to force the lock and let two commands
@@ -700,7 +700,7 @@ fn unlock_resolved(repo: &RepoContext, lookup: TargetLookup) -> Result<Unlocked>
     let owner_pid = contents.and_then(lock_owner_pid);
     if let Some(pid) = owner_pid.filter(|pid| process_alive(*pid)) {
         let alive = true;
-        return refused(LockHolder::Simgit {
+        return refused(LockHolder::Room {
             pid: Some(pid),
             alive,
         });
@@ -737,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn unlock_clears_only_a_lock_a_dead_simgit_process_left() -> Result<()> {
+    fn unlock_clears_only_a_lock_a_dead_room_process_left() -> Result<()> {
         use crate::worktree::error::Refusal;
         use crate::worktree::{Repo, Target};
         let fixture = Fixture::new()?;
@@ -778,7 +778,7 @@ mod tests {
             matches!(
                 error.refusal(),
                 Some(Refusal::Locked {
-                    holder: LockHolder::Simgit { pid: Some(pid), alive: true },
+                    holder: LockHolder::Room { pid: Some(pid), alive: true },
                     ..
                 }) if *pid == own
             ),
@@ -909,7 +909,7 @@ mod tests {
             matches!(
                 crate::worktree::error::refusal_of(&refused),
                 Some(Refusal::Locked {
-                    holder: LockHolder::Simgit { pid: Some(pid), alive: true },
+                    holder: LockHolder::Room { pid: Some(pid), alive: true },
                     ..
                 }) if *pid == self_pid
             ),
@@ -991,7 +991,7 @@ mod tests {
     }
 
     /// A lock created empty and written afterwards reads, for an instant, as Git's
-    /// lock with no reason, which `run` and `unlock` refuse as not simgit's.
+    /// lock with no reason, which `run` and `unlock` refuse as not room's.
     #[test]
     fn a_lock_is_never_observed_empty() -> Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1233,7 +1233,7 @@ mod tests {
         Ok(())
     }
 
-    /// Each lock refusal is typed with its holder: a dead simgit process's lock
+    /// Each lock refusal is typed with its holder: a dead room process's lock
     /// says so, as does Git's own lock with its reason, and an unpopulated
     /// worktree offered for reuse is refused as unfinished.
     /// `Repo::lock` is `run`'s in-use lock: while it is held, gc skips the
@@ -1250,7 +1250,7 @@ mod tests {
         options.ephemeral = true;
         let target = repo.add(&options)?.path;
         let gc = GcOptions::new(std::time::Duration::ZERO);
-        let this = LockHolder::Simgit {
+        let this = LockHolder::Room {
             pid: Some(std::process::id() as i32),
             alive: true,
         };
@@ -1331,7 +1331,7 @@ mod tests {
             matches!(
                 refusal_of(&error),
                 Some(Refusal::Locked {
-                    holder: LockHolder::Simgit { pid: Some(pid), alive: false },
+                    holder: LockHolder::Room { pid: Some(pid), alive: false },
                     unfinished: false,
                     ..
                 }) if *pid == dead_pid

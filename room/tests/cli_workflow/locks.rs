@@ -59,7 +59,7 @@ fn unlock_clears_a_stranded_lock_and_refuses_a_live_one() {
     assert!(
         message.contains(&format!("pid {launcher}"))
             && message.contains("no longer running")
-            && message.contains("simgit unlock"),
+            && message.contains("room unlock"),
         "refusal does not say the lock's owner is gone and how to clear it: {message}"
     );
 
@@ -208,7 +208,7 @@ fn recovery_hints_quote_paths_with_spaces_and_quotes() {
     assert!(!refused.status.success(), "{message}");
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
     assert!(
-        message.contains(&format!("simgit unlock {quoted}")),
+        message.contains(&format!("room unlock {quoted}")),
         "{message}"
     );
     // The hint works as written.
@@ -216,7 +216,7 @@ fn recovery_hints_quote_paths_with_spaces_and_quotes() {
         .current_dir(&fixture.repo)
         .env("PATH", bin_dir_first())
         .arg("-c")
-        .arg(format!("simgit unlock {quoted}"))
+        .arg(format!("room unlock {quoted}"))
         .output()
         .unwrap();
     success(&unlock);

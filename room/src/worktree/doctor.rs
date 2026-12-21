@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// What `doctor` finds: simgit's version, what a directory's filesystem can
+/// What `doctor` finds: room's version, what a directory's filesystem can
 /// do, and, inside a Git working tree, whether its repository is ready.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -44,8 +44,8 @@ pub struct RepositoryReport {
     pub git_worktree_supported: bool,
     pub stale_registrations: Vec<StaleRegistration>,
     pub baseline_cache: BaselineCache,
-    /// The format of simgit's state here; one above this simgit's is refused
-    /// by every operation. `None` when `.git/simgit/format` cannot be read as
+    /// The format of room's state here; one above this room's is refused by
+    /// every operation. `None` when `.git/simgit/format` cannot be read as
     /// one.
     pub format: Option<u32>,
 }
@@ -160,7 +160,7 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
     })
 }
 
-/// What can be known without a repository: simgit's version, and what the
+/// What can be known without a repository: room's version, and what the
 /// directory's filesystem can do.
 fn doctor_without_repository(dir: &Path) -> Result<Doctor> {
     let probe = nearest_existing_directory(dir)?;
@@ -179,7 +179,7 @@ fn doctor_without_repository(dir: &Path) -> Result<Doctor> {
 /// probed — they have to share its filesystem for the answer to mean anything
 /// — and the scratch directory takes them with it when it is removed.
 fn cow_supported_without_repository(dir: &Path) -> Option<bool> {
-    let scratch = dir.join(format!(".simgit-doctor-probe-{}", Uuid::new_v4()));
+    let scratch = dir.join(format!(".room-doctor-probe-{}", Uuid::new_v4()));
     if fs::create_dir(&scratch).is_err() {
         // Nothing was measured: an unwritable directory says something about
         // this process's permissions, not about what the filesystem can do.

@@ -589,7 +589,7 @@ fn clone_files(jobs: &[(PathBuf, PathBuf)]) -> Result<()> {
 ///
 /// The retained size is the cache's own on-disk footprint. Baselines are the
 /// originals every clone shares extents with, so this is the physical price of
-/// keeping them — the one disk number about simgit that `du` reports honestly.
+/// keeping them — the one disk number about room that `du` reports honestly.
 pub(super) struct PruneOutcome {
     pub removed: Vec<String>,
     pub retained: Vec<String>,
@@ -726,7 +726,7 @@ pub(super) fn prune_baselines(
             if all {
                 bail!(
                     "the baseline cache is in use by an allocation; \
-                     retry `simgit prune --all` once it finishes"
+                     retry `room prune --all` once it finishes"
                 );
             }
             outcome.cache_busy = true;
