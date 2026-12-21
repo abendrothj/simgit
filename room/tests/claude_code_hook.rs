@@ -381,6 +381,31 @@ fn create_reads_a_relative_worktree_root_from_the_main_checkout() {
     assert_eq!(path.parent(), Some(expected.as_path()));
 }
 
+/// The path from before the rename is read from the main checkout too: a
+/// worktree at that root as read from the hook's own directory is not this
+/// name's.
+#[test]
+fn a_relative_worktree_root_never_names_a_worktree_beside_the_hook() {
+    let fixture = HookFixture::new();
+    let root = [("ROOM_WORKTREE_ROOT", std::ffi::OsStr::new("agents"))];
+    let run = |payload: Value| {
+        let output = fixture.run_with_env(&fixture.repo, &[], &[], &payload.to_string(), &root);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        output
+    };
+    let first = stdout_path(&run(create_payload("s1", &fixture.repo)));
+    run(remove_payload(&first));
+    let beside = fixture.root.join("agents").join(first.file_name().unwrap());
+    let beside_arg = beside.to_str().expect("utf-8 path");
+    git(
+        &fixture.repo,
+        &["worktree", "add", "-q", "-b", "unrelated", beside_arg],
+    );
+    let again = stdout_path(&run(create_payload("s1", &fixture.repo)));
+    assert_eq!(again, first);
+    assert!(beside.join("README.md").is_file());
+}
+
 #[test]
 fn create_twice_returns_the_same_path() {
     let fixture = HookFixture::new();

@@ -277,23 +277,32 @@ fn registered_at(repo: &RepoContext, path: &Path) -> Result<Option<WorktreeEntry
 /// except that a relative `ROOM_WORKTREE_ROOT` names a directory from the
 /// main checkout, not from wherever Claude Code started the hook.
 fn allocation_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
+    path_from_main(repo, branch, default_worktree_path)
+}
+
+/// `allocation_path`, then where simgit allocated `branch` before the rename.
+fn allocation_paths(repo: &RepoContext, branch: &str) -> Result<[PathBuf; 2]> {
+    Ok([
+        allocation_path(repo, branch)?,
+        path_from_main(repo, branch, legacy_worktree_path)?,
+    ])
+}
+
+/// `default`'s path for `branch`, or under a relative root read from the main
+/// checkout.
+fn path_from_main(
+    repo: &RepoContext,
+    branch: &str,
+    default: fn(&RepoContext, &str) -> Result<PathBuf>,
+) -> Result<PathBuf> {
     let path = match setting("WORKTREE_ROOT") {
         Some((_, root)) if !root.is_empty() && Path::new(&root).is_relative() => repo
             .main_worktree
             .join(root)
             .join(safe_path_component(branch)),
-        _ => default_worktree_path(repo, branch)?,
+        _ => default(repo, branch)?,
     };
     Ok(canonical_path(&path))
-}
-
-/// `allocation_path`, then where simgit allocated `branch` before the rename.
-fn allocation_paths(repo: &RepoContext, branch: &str) -> Result<[PathBuf; 2]> {
-    let legacy = legacy_worktree_path(repo, branch)?;
-    Ok([
-        allocation_path(repo, branch)?,
-        canonical_path(&repo.main_worktree.join(legacy)),
-    ])
 }
 
 /// The `room-agent/<name>` or `simgit/<name>` branch whose allocation path is
