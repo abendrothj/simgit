@@ -2,7 +2,7 @@ use super::add::select_populate_mode;
 use super::registry::{git_worktree_list, stale_worktree_registrations};
 use super::repo::{
     absolute_path, default_worktree_path, discover_repo, enclosing_working_tree, filesystem_name,
-    lexical_normalize, nearest_existing_directory, resolved_path,
+    lexical_normalize, nearest_existing_directory, resolved_path, state_format,
 };
 use super::{cow, Mode, RepoContext};
 use anyhow::{Context, Result};
@@ -43,6 +43,10 @@ pub struct RepositoryReport {
     pub git_worktree_supported: bool,
     pub stale_registrations: Vec<StaleRegistration>,
     pub baseline_cache: BaselineCache,
+    /// The format of simgit's state here; one above this simgit's is refused
+    /// by every operation. `None` when `.git/simgit/format` cannot be read as
+    /// one.
+    pub format: Option<u32>,
 }
 
 /// A registration whose worktree Git would prune.
@@ -128,6 +132,7 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
                 retained: baselines.retained,
                 retained_bytes: baselines.retained_bytes,
             },
+            format: state_format(repo).ok(),
         }),
     })
 }
@@ -183,7 +188,7 @@ mod tests {
         assert_eq!(report.version, env!("CARGO_PKG_VERSION"));
         let repository = report.repository.expect("inside a repository");
         assert!(repository.is_main_worktree && repository.git_worktree_supported);
-        assert_eq!(repository.common_git_dir, repo.context().common_git_dir);
+        assert_eq!(repository.common_git_dir, repo.context()?.common_git_dir);
         assert!(repository.populate_mode.is_some() && repository.populate_error.is_none());
         let stale: Vec<_> = repository
             .stale_registrations

@@ -402,3 +402,35 @@ fn gc_refuses_delete_unmerged_without_delete_branches() {
     assert!(fixture.worktree.is_dir(), "nothing may be reaped first");
     assert!(branch_exists(&fixture.repo, "chat/test"));
 }
+
+/// State a newer simgit wrote in an unknown format is refused with the way
+/// out, before anything changes; `doctor` still runs.
+#[test]
+fn a_newer_state_format_is_refused_with_its_versions() {
+    let fixture = Fixture::new();
+    fixture.create(&[]);
+    fs::create_dir_all(fixture.repo.join(".git/simgit")).unwrap();
+    fs::write(fixture.repo.join(".git/simgit/format"), "2\n").unwrap();
+    for args in [
+        &["add", "--ephemeral", "next"][..],
+        &["remove", "chat/test"],
+        &["gc", "--older-than", "0s"],
+        &["prune"],
+        &["list"],
+    ] {
+        let output = fixture.run(args);
+        assert!(!output.status.success(), "{args:?} went ahead");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "this repository's simgit state is format 2; this simgit ({}) knows up to 1; \
+                 upgrade simgit",
+                env!("CARGO_PKG_VERSION")
+            )),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(fixture.worktree.is_dir());
+    assert!(!branch_exists(&fixture.repo, "next"));
+    success(&fixture.run(&["doctor", "--json"]));
+}

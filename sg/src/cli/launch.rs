@@ -83,8 +83,9 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
                     "--base, --require-cow and --sparse require an explicit branch to create a worktree"
                 );
             }
-            let (branch, resolved) = pick_worktree(repo.context(), &options)?;
-            (branch, hold(repo.context(), resolved, options.ephemeral)?)
+            let context = repo.context()?;
+            let (branch, resolved) = pick_worktree(context, &options)?;
+            (branch, hold(context, resolved, options.ephemeral)?)
         }
     };
     if let Some(created) = &workspace.created {

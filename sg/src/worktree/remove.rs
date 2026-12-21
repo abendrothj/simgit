@@ -422,7 +422,7 @@ impl Repo {
         options: &RemoveOptions,
     ) -> crate::worktree::Result<Removed> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             if let Target::Path(path) = target {
                 if !path.is_absolute() {
                     bail!("the worktree path must be absolute: {}", path.display());
@@ -451,7 +451,7 @@ impl Repo {
         branch: BranchOrigin,
     ) -> crate::worktree::Result<Outcome> {
         (|| {
-            let repo = self.context();
+            let repo = self.context()?;
             if !worktree.is_absolute() {
                 bail!("the worktree path must be absolute: {}", worktree.display());
             }
@@ -613,7 +613,7 @@ pub(crate) fn remove_reference(
     reference: Option<&str>,
     options: &RemoveOptions,
 ) -> Result<Removed> {
-    let repo = repo.context();
+    let repo = repo.context()?;
     let entries = list_worktrees(repo)?;
     let lookup = lookup_worktree_target_in(repo, &entries, reference)?;
     // A path that is gone names no branch; a name that is not a path may.
@@ -956,7 +956,7 @@ mod tests {
     fn remove_deletes_the_branch_as_each_mode_allows() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let root = || fixture.root.clone();
 
         // Merged: an untouched branch goes with its worktree.
@@ -1030,7 +1030,7 @@ mod tests {
 
         let parent = fixture.root.join("read-only");
         let path = new_branch(&repo, parent.clone(), "work")?;
-        let base = resolve_commit(repo.context(), "refs/heads/work")?;
+        let base = resolve_commit(repo.context()?, "refs/heads/work")?;
         fs::write(path.join("work.txt"), "result")?;
         // Git can empty the worktree but not unlink it from a read-only parent.
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))?;
@@ -1041,7 +1041,7 @@ mod tests {
         let result = repo.remove(&Target::Path(path), &committing);
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
         let error = result.unwrap_err();
-        let tip = resolve_commit(repo.context(), "refs/heads/work")?;
+        let tip = resolve_commit(repo.context()?, "refs/heads/work")?;
         assert_ne!(tip, base);
         assert!(error.to_string().contains(&tip[..12]), "{error}");
         Ok(())
@@ -1097,7 +1097,7 @@ mod tests {
         let removed = repo.remove(&Target::Path(gone.clone()), &keep)?;
         assert!(removed.already_absent);
         assert_eq!(removed.path, Some(gone.clone()));
-        let entries = list_worktrees(repo.context())?;
+        let entries = list_worktrees(repo.context()?)?;
         assert!(!entries.iter().any(|entry| entry.path == gone));
 
         let error = repo
@@ -1140,7 +1140,7 @@ mod tests {
     fn remove_if_unchanged_removes_only_what_loses_nothing() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let root = || fixture.root.clone();
 
         // Clean: the worktree goes, and the branch it was created with.
@@ -1194,7 +1194,7 @@ mod tests {
     fn remove_if_unchanged_keeps_a_locked_or_switched_worktree() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let root = || fixture.root.clone();
 
         let path = new_branch(&repo, root(), "locked")?;
@@ -1231,7 +1231,7 @@ mod tests {
     fn added_origin_keeps_an_attached_branch() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let mut options = AddOptions::new(Checkout::New(NewBranch::Named("made".into())));
         options.path = Some(fixture.root.join("made"));
         let added = repo.add(&options)?;
@@ -1263,7 +1263,7 @@ mod tests {
     fn remove_waits_for_the_branch_claim_before_dropping_a_branch() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let context = repo.context();
+        let context = repo.context()?;
         let path = new_branch(&repo, fixture.root.clone(), "reached")?;
         let claim = BranchClaim::acquire_blocking(context, "reached")?;
         std::thread::scope(|scope| -> Result<()> {

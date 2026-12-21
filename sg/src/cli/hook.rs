@@ -8,8 +8,8 @@ use crate::worktree::maintenance::drop_branch_if_reached;
 use crate::worktree::registry::{list_worktrees, registration_gone, WorktreeEntry};
 use crate::worktree::remove::{drop_deleted_registration, teardown_worktree};
 use crate::worktree::repo::{
-    canonical_path, default_worktree_path, discover_repo, git_failure, git_output_common,
-    safe_path_component,
+    canonical_path, check_format, default_worktree_path, discover_repo, git_failure,
+    git_output_common, safe_path_component,
 };
 use crate::worktree::reuse::{resolve_registered, Resolved};
 use crate::worktree::{BranchOrigin, Kept, Outcome, Repo, RepoContext, ReuseOptions, Step};
@@ -184,6 +184,7 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
         .as_str()
         .context("WorktreeCreate payload has no name")?;
     let repo = project_repo(payload)?;
+    check_format(&repo)?;
     let branch = branch_for_name(&repo, name)?;
     let claim = BranchClaim::acquire_blocking(&repo, &branch)?;
     let main = repo.main_worktree.clone();
@@ -332,6 +333,7 @@ fn on_worktree_remove(payload: &serde_json::Value, discard_dirty: bool) -> Resul
         },
         Err(error) => return Err(error),
     };
+    check_format(&repo)?;
     let Some(entry) = registered_at(&repo, &resolved)? else {
         if given.exists() {
             bail!("{} is not a registered worktree", given.display());
@@ -415,7 +417,7 @@ fn remove_finished_subagent(payload: &serde_json::Value) -> Result<()> {
         return Ok(());
     }
     let repo = Repo::discover(&dir)?;
-    let context = repo.context();
+    let context = repo.context()?;
     let branch = branch_for_name(context, &format!("agent-{id}"))?;
     let reference = format!("refs/heads/{branch}");
     // A plain subagent has no branch: leave without listing or claiming, so

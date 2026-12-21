@@ -130,7 +130,7 @@ impl std::fmt::Display for Warning {
 impl Repo {
     /// Create a worktree.
     pub fn add(&self, options: &AddOptions) -> crate::worktree::Result<Added> {
-        let repo = self.context();
+        let repo = self.context().map_err(Error::new)?;
         let created = create_worktree(repo, options, None).map_err(Error::new)?;
         // Only now, with every marker written: until then gc and prune must
         // see the worktree locked. Keep it last; see
@@ -1092,7 +1092,7 @@ mod tests {
     fn add_returns_the_worktree_it_created_for_each_checkout() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let head = resolve_commit(repo.context(), "HEAD")?;
+        let head = resolve_commit(repo.context()?, "HEAD")?;
         let add = |checkout, name: &str| repo.add(&options_at(checkout, fixture.root.join(name)));
 
         let named = add(Checkout::New(NewBranch::Named("feat".into())), "feat")?;
@@ -1103,7 +1103,7 @@ mod tests {
         assert!(named.warnings.is_empty(), "{:?}", named.warnings);
         assert_eq!(branch_of(&named.path)?, "feat");
         // Released: gc and remove see an ordinary worktree.
-        assert_eq!(lock_state(repo.context(), &named.path), Some(false));
+        assert_eq!(lock_state(repo.context()?, &named.path), Some(false));
 
         let generated = add(Checkout::New(NewBranch::Generated), "generated")?;
         let branch = generated.branch.clone().context("a generated branch")?;
@@ -1135,7 +1135,7 @@ mod tests {
         );
         let error = repo.add(&relative).unwrap_err();
         assert!(error.to_string().contains("absolute"), "{error}");
-        assert!(!branch_exists(repo.context(), "relative")?);
+        assert!(!branch_exists(repo.context()?, "relative")?);
 
         git(&fixture.repo, ["branch", "topic"])?;
         let target = fixture.root.join("topic");
@@ -1172,7 +1172,7 @@ mod tests {
             Checkout::New(NewBranch::Named("race".into())),
             fixture.root.join("race"),
         );
-        let claim = BranchClaim::acquire(repo.context(), "race")?;
+        let claim = BranchClaim::acquire(repo.context()?, "race")?;
         let started = std::time::Instant::now();
         let error = std::thread::scope(|scope| {
             scope
@@ -1193,8 +1193,8 @@ mod tests {
         // Released, and nothing of the refused allocation holds it. Blocking:
         // a child forked by a parallel test holds the claim's file until it
         // execs, so a fail-fast acquire can lose that race.
-        drop(BranchClaim::acquire_blocking(repo.context(), "race")?);
-        assert!(!branch_exists(repo.context(), "race")?);
+        drop(BranchClaim::acquire_blocking(repo.context()?, "race")?);
+        assert!(!branch_exists(repo.context()?, "race")?);
         Ok(())
     }
 
@@ -1236,7 +1236,7 @@ mod tests {
             ),
             "{refused}"
         );
-        let on_branch = list_worktrees(repo.context())?
+        let on_branch = list_worktrees(repo.context()?)?
             .into_iter()
             .filter(|entry| entry.branch.as_deref() == Some("refs/heads/race"))
             .count();
