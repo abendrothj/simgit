@@ -139,15 +139,15 @@ echo "== an unmounted overlay inside a clean repository keeps its edits =="
 # earlier stubs ignored too, call it clean.
 printf ".worktrees/\nfail-unmount/\n" >.git/info/exclude
 inside="$PWD/.worktrees/inside"
-"$SG" add inside-me --ephemeral --path "$inside" 2>/dev/null
+"$ROOM" add inside-me --ephemeral --path "$inside" 2>/dev/null
 echo edit >"$inside/edit.txt"
 sync "$inside/edit.txt"
 unmount_and_wait "$inside"
-if "$SG" remove "$inside"; then fail "remove dropped an unmounted overlay"; fi
-"$SG" gc --older-than 0s
-"$SG" repair
+if "$ROOM" remove "$inside"; then fail "remove dropped an unmounted overlay"; fi
+"$ROOM" gc --older-than 0s
+"$ROOM" repair
 grep -qx edit "$inside/edit.txt" || fail "an unmounted overlay lost its edits"
-"$SG" remove "$inside" --discard-dirty --delete-branch
+"$ROOM" remove "$inside" --discard-dirty --delete-branch
 
 echo "== gc reaps ephemeral overlay worktrees and unmounts them =="
 a="$("$ROOM" --json add gc-a --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
