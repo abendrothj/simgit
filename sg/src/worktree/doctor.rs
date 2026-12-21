@@ -191,7 +191,9 @@ mod tests {
             .map(|s| &s.path)
             .collect();
         assert_eq!(stale, [&gone]);
-        assert_eq!(repository.baseline_cache.retained.len(), 1);
+        // Only copy-on-write keeps a baseline; a plain checkout has none.
+        let baselines = usize::from(repository.populate_mode != Some(Mode::GitCheckout));
+        assert_eq!(repository.baseline_cache.retained.len(), baselines);
         Ok(())
     }
 
