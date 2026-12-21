@@ -230,6 +230,7 @@ pub enum Refusal {
     CowUnavailable,
     /// A newer simgit wrote this repository's simgit state in format `found`;
     /// this one knows formats up to `known`.
+    #[non_exhaustive]
     UnknownFormat { found: u32, known: u32 },
 }
 
