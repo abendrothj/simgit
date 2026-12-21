@@ -32,9 +32,9 @@ jobs:
       - name: Verify release tag matches package version
         run: |
           version="$(cargo metadata --no-deps --format-version 1 |
-            python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "simgit-cli"))')"
+            python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "room"))')"
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "release tag $GITHUB_REF_NAME does not match simgit-cli v$version" >&2
+            echo "release tag $GITHUB_REF_NAME does not match room v$version" >&2
             exit 1
           fi
       - name: Verify the tagged commit is on main
@@ -58,7 +58,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Packaging builds the crate from the files crates.io would get, which
       # catches a manifest or include list that only works in this checkout.
-      - run: cargo package --locked -p simgit-cli
+      - run: cargo package --locked -p room
 
   test:
     needs: verify
@@ -107,7 +107,7 @@ jobs:
           # Marks the binary as a release build, the only kind `simgit update`
           # replaces with a newer release.
           SIMGIT_RELEASE_BUILD: "1"
-        run: cargo build --release --locked --target ${{ matrix.target }} -p simgit-cli
+        run: cargo build --release --locked --target ${{ matrix.target }} -p room
       - name: Package
         run: |
           dir="sg-${{ matrix.target }}"

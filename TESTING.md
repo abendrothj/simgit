@@ -67,7 +67,7 @@ integration script (also run by the `overlay-linux` CI job):
 ```bash
 sudo apt-get install -y fuse-overlayfs
 cargo build --release
-SG="$PWD/target/release/sg" bash tests/overlay_integration.sh
+ROOM="$PWD/target/release/room" bash tests/overlay_integration.sh
 ```
 
 `SIMGIT_POPULATE=reflink|overlay|checkout` forces a populate mode. The script

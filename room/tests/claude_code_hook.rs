@@ -71,7 +71,7 @@ impl HookFixture {
         stdin: &str,
         env: &[(&str, &std::ffi::OsStr)],
     ) -> Output {
-        let mut child = isolated(env!("CARGO_BIN_EXE_simgit"))
+        let mut child = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&self.root)
             .env("HOME", &self.root)
             // No test here may reach GitHub; the update check has its own.
@@ -146,7 +146,7 @@ fn unknown_event_and_session_start_are_no_ops() {
 #[test]
 fn requires_refuses_an_older_binary_with_exit_1() {
     let fixture = HookFixture::new();
-    let mut child = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let mut child = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.root)
         .args(["hook", "claude-code", "--requires", "99.0.0"])
         .stdin(Stdio::null())
@@ -159,7 +159,7 @@ fn requires_refuses_an_older_binary_with_exit_1() {
         "{}",
         stderr(&child)
     );
-    child = isolated(env!("CARGO_BIN_EXE_simgit"))
+    child = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.root)
         .args(["hook", "claude-code", "--requires", "1.x"])
         .stdin(Stdio::null())
@@ -174,7 +174,7 @@ fn requires_refuses_an_older_binary_with_exit_1() {
 fn requires_is_checked_before_unknown_flags() {
     let fixture = HookFixture::new();
     let hook = |args: &[&str]| {
-        isolated(env!("CARGO_BIN_EXE_simgit"))
+        isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.root)
             .args(args)
             .stdin(Stdio::null())
@@ -309,7 +309,7 @@ fn a_failure_with_causes_prints_one_stderr_line() {
 fn unknown_provider_is_an_error() {
     let fixture = HookFixture::new();
     let before = fixture.snapshot();
-    let output = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.root)
         .args(["hook", "codex", "--requires", "0.0.0"])
         .stdin(Stdio::null())
@@ -471,7 +471,7 @@ impl LockedRun {
         let release = fixture
             .root
             .join(format!("{}.release", branch.replace('/', "-")));
-        let runner = isolated(env!("CARGO_BIN_EXE_simgit"))
+        let runner = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.repo)
             .env("SIMGIT_POPULATE", "checkout")
             .args(["run", branch, "--", "sh", "-c"])
@@ -575,7 +575,7 @@ fn hint(fixture: &HookFixture, arguments: &str) -> String {
 /// Run a recovery hint the way a person pastes it into a shell: from a
 /// directory in no repository, with this build's simgit first on `PATH`.
 fn run_hint(fixture: &HookFixture, hint: &str) -> Output {
-    let bin = Path::new(env!("CARGO_BIN_EXE_simgit"))
+    let bin = Path::new(env!("CARGO_BIN_EXE_room"))
         .parent()
         .expect("bin dir")
         .to_path_buf();
@@ -807,7 +807,7 @@ fn create_and_remove_work_from_a_deleted_cwd() {
                 "-c",
                 r#"rmdir "$1" && exec "$0" hook claude-code --requires 0.0.0"#,
             ])
-            .arg(env!("CARGO_BIN_EXE_simgit"))
+            .arg(env!("CARGO_BIN_EXE_room"))
             .arg(&gone)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -840,7 +840,7 @@ fn created_worktree_is_persistent() {
     let output = fixture.hook(&[], create_payload("s6", &fixture.repo));
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let path = stdout_path(&output);
-    let listing = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let listing = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
         .args(["--json", "list"])
         .output()
@@ -1008,7 +1008,7 @@ fn hook_on_a_terminal(
         assert!(!name.is_null(), "ptsname");
         (master, CStr::from_ptr(name).to_owned())
     };
-    let mut command = isolated(env!("CARGO_BIN_EXE_simgit"));
+    let mut command = isolated(env!("CARGO_BIN_EXE_room"));
     command
         .current_dir(&fixture.root)
         .envs(env.iter().copied())
@@ -1219,7 +1219,7 @@ fn prune_deletes_the_fetch_refs_of_a_killed_create() {
     for name in malformed.iter().chain([&live, &unowned]) {
         git(&fixture.repo, &["update-ref", name, "HEAD"]);
     }
-    let pruned = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let pruned = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
         .arg("prune")
         .output()
@@ -1363,7 +1363,7 @@ fn create_refuses_a_non_cone_sparse_worktree_deleted_by_hand_with_a_hook_recover
     assert!(registered(&fixture.repo, &path));
 
     // The named recovery works, and the name is then free to create again.
-    let removed = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let removed = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
         .arg("remove")
         .arg(&path)
@@ -1386,7 +1386,7 @@ fn branch_exists(repo: &Path, branch: &str) -> bool {
 #[test]
 fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
     let fixture = HookFixture::new();
-    let output = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
         .env("SIMGIT_POPULATE", "checkout")
         .args(["--json", "add", "other/x"])
@@ -1411,7 +1411,7 @@ fn remove_refuses_a_worktree_not_on_a_simgit_branch() {
 #[test]
 fn remove_refuses_a_detached_worktree_not_at_a_hook_path() {
     let fixture = HookFixture::new();
-    let output = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&fixture.repo)
         .env("SIMGIT_POPULATE", "checkout")
         .args(["--json", "add", "--detach"])
@@ -1660,7 +1660,7 @@ fn remove_finds_the_repo_from_worktree_path() {
     let fixture = HookFixture::new();
     let path = create_worktree(&fixture, "r6");
     let other = std::env::temp_dir();
-    let mut child = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let mut child = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&other)
         .env_remove("CLAUDE_PROJECT_DIR")
         .args([
@@ -1983,7 +1983,7 @@ fn remove_never_drops_a_branch_whose_tip_moved_after_the_check() {
 fn create_and_remove_in_the_default_populate_mode() {
     let fixture = HookFixture::new();
     let hook = |extra: &[&str], payload: Value| {
-        let mut child = isolated(env!("CARGO_BIN_EXE_simgit"))
+        let mut child = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.root)
             .env("CLAUDE_PROJECT_DIR", &fixture.repo)
             .env_remove("SIMGIT_POPULATE")
@@ -2461,7 +2461,7 @@ impl HookFixture {
         )
         .unwrap();
         fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = isolated(env!("CARGO_BIN_EXE_simgit"))
+        let mut child = isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&self.root)
             .env("HOME", &self.root)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))

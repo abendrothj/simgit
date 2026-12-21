@@ -6,10 +6,10 @@
 # lowerdir), clean status, in-worktree commit, baseline immutability, and unmount
 # on remove/gc, reboot-style remount recovery, and stale-state cleanup.
 #
-#   SG=./target/release/sg bash tests/overlay_integration.sh
+#   ROOM=./target/release/room bash tests/overlay_integration.sh
 set -euo pipefail
 
-SG="${SG:-$(pwd)/target/release/sg}"
+ROOM="${ROOM:-$(pwd)/target/release/room}"
 if ! command -v fuse-overlayfs >/dev/null; then
     # A CI job that installs fuse-overlayfs must not pass by skipping.
     if [ "${CI:-}" = true ]; then
@@ -66,7 +66,7 @@ git commit -qm init
 export SIMGIT_POPULATE=overlay
 
 echo "== add (overlay) =="
-out="$("$SG" --json add agent-1 --ephemeral)"
+out="$("$ROOM" --json add agent-1 --ephemeral)"
 echo "$out"
 echo "$out" | grep -q '"mode": "overlay"' || fail "expected overlay mode"
 wt="$(echo "$out" | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
@@ -88,51 +88,51 @@ echo "== baseline (main worktree) is untouched =="
 grep -qx root root.txt || fail "baseline root.txt was mutated through the overlay"
 
 echo "== repair remounts an interrupted overlay without losing its upperdir =="
-repair="$("$SG" --json add repair-me --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+repair="$("$ROOM" --json add repair-me --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
 echo preserved >"$repair/preserved.txt"
 sync "$repair/preserved.txt"
 unmount_and_wait "$repair"
-repair_out="$("$SG" repair)"
+repair_out="$("$ROOM" repair)"
 echo "$repair_out"
 grep -qx preserved "$repair/preserved.txt" || fail "repair lost upperdir data"
 git -C "$repair" status --porcelain >/dev/null || fail "repaired overlay is not a usable Git worktree"
-"$SG" remove repair-me --discard-dirty --delete-branch
+"$ROOM" remove repair-me --discard-dirty --delete-branch
 
 echo "== run reuses and repairs an existing overlay =="
-resume="$("$SG" --json add resume-me | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+resume="$("$ROOM" --json add resume-me | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
 echo ongoing >"$resume/chat.txt"
 sync "$resume/chat.txt"
 unmount_and_wait "$resume"
-"$SG" run resume-me -- sh -c 'grep -qx ongoing chat.txt'
-"$SG" remove resume-me --discard-dirty --delete-branch
+"$ROOM" run resume-me -- sh -c 'grep -qx ongoing chat.txt'
+"$ROOM" remove resume-me --discard-dirty --delete-branch
 
 echo "== failed unmount preserves files and reports failure =="
-blocked="$("$SG" --json add blocked-me | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+blocked="$("$ROOM" --json add blocked-me | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
 echo keep-me >"$blocked/keep.txt"
 mkdir fail-unmount
 for tool in fusermount3 fusermount umount; do
     printf '#!/bin/sh\nexit 1\n' >"fail-unmount/$tool"
     chmod +x "fail-unmount/$tool"
 done
-if PATH="$PWD/fail-unmount:$PATH" "$SG" remove blocked-me --discard-dirty; then
+if PATH="$PWD/fail-unmount:$PATH" "$ROOM" remove blocked-me --discard-dirty; then
     fail "remove succeeded despite failed unmount"
 fi
 mount_present "$blocked" || fail "failed teardown detached the mount unexpectedly"
 grep -qx keep-me "$blocked/keep.txt" || fail "failed teardown deleted work"
-"$SG" remove blocked-me --discard-dirty --delete-branch
+"$ROOM" remove blocked-me --discard-dirty --delete-branch
 
 echo "== stale unmounted overlays can be removed without remounting =="
-stale="$("$SG" --json add stale-me --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+stale="$("$ROOM" --json add stale-me --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
 unmount_and_wait "$stale"
-"$SG" remove stale-me --discard-dirty --delete-branch
+"$ROOM" remove stale-me --discard-dirty --delete-branch
 if test -d "$stale"; then fail "stale overlay directory survived remove"; fi
 if git show-ref --verify --quiet refs/heads/stale-me; then fail "stale branch survived remove"; fi
 
 echo "== remove unmounts and deregisters =="
-"$SG" remove agent-1 --delete-branch --delete-unmerged
+"$ROOM" remove agent-1 --delete-branch --delete-unmerged
 if test -d "$wt"; then fail "worktree dir still present after remove"; fi
 if mount | grep -q "$wt"; then fail "overlay still mounted after remove"; fi
-if "$SG" --json list | grep -q agent-1; then fail "agent-1 still registered"; fi
+if "$ROOM" --json list | grep -q agent-1; then fail "agent-1 still registered"; fi
 
 echo "== an unmounted overlay inside a clean repository keeps its edits =="
 # Git run in the empty mountpoint would find this repository and, with the
@@ -150,9 +150,9 @@ grep -qx edit "$inside/edit.txt" || fail "an unmounted overlay lost its edits"
 "$SG" remove "$inside" --discard-dirty --delete-branch
 
 echo "== gc reaps ephemeral overlay worktrees and unmounts them =="
-a="$("$SG" --json add gc-a --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
-b="$("$SG" --json add gc-b --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
-"$SG" gc --older-than 0s --delete-branches --discard-dirty
+a="$("$ROOM" --json add gc-a --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+b="$("$ROOM" --json add gc-b --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
+"$ROOM" gc --older-than 0s --delete-branches --discard-dirty
 for d in "$a" "$b"; do
     if test -d "$d"; then fail "gc left $d on disk"; fi
     if mount | grep -q "$d"; then fail "gc left $d mounted"; fi

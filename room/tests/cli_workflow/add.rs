@@ -224,7 +224,7 @@ fn cow_materialization_reproduces_the_checkout_git_would_make() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "initial"]);
 
-    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
         .env_remove("SIMGIT_POPULATE")
         .env_remove("SIMGIT_WORKTREE_ROOT")
@@ -324,7 +324,7 @@ fn sparse_worktrees_check_out_only_the_requested_directories() {
     // additionally covered wherever the filesystem provides it; the
     // fuse-overlayfs backend rejects --sparse by design and is skipped.
     let create = |mode: Option<&str>, branch: &str| {
-        let mut command = isolated(env!("CARGO_BIN_EXE_sg"));
+        let mut command = isolated(env!("CARGO_BIN_EXE_room"));
         command
             .current_dir(&repo)
             .env_remove("SIMGIT_WORKTREE_ROOT");
@@ -408,7 +408,7 @@ fn sparse_worktrees_check_out_only_the_requested_directories() {
         );
     }
 
-    let rejected = isolated(env!("CARGO_BIN_EXE_sg"))
+    let rejected = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
         .args(["add", "agent/escape", "--sparse", "../outside"])
         .output()
@@ -436,7 +436,7 @@ fn sparse_index_setting_stays_in_its_worktree() {
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-qm", "initial"]);
 
-    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
         .env_remove("SIMGIT_WORKTREE_ROOT")
         .env("SIMGIT_POPULATE", "checkout")
@@ -1229,7 +1229,7 @@ fn add_accepts_an_empty_destination_but_refuses_a_populated_one() {
     let cloned = fixture.root.join("prepared clone");
     fs::create_dir_all(&cloned).unwrap();
     success(
-        &isolated(env!("CARGO_BIN_EXE_sg"))
+        &isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&fixture.repo)
             .env_remove("SIMGIT_POPULATE")
             .env_remove("SIMGIT_WORKTREE_ROOT")
@@ -1922,7 +1922,7 @@ fn add_in_a_repository_without_commits_says_so() {
     let root = std::env::temp_dir().join(format!("simgit-unborn-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q"]);
-    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&root)
         .args(["add", "agent/x"])
         .output()
@@ -2038,7 +2038,7 @@ fn a_repository_path_that_is_not_utf8_is_refused_by_name() {
     fs::write(repo.join("f"), "f\n").unwrap();
     git(&repo, &["add", "f"]);
     git(&repo, &["commit", "-qm", "initial"]);
-    let output = isolated(env!("CARGO_BIN_EXE_sg"))
+    let output = isolated(env!("CARGO_BIN_EXE_room"))
         .current_dir(&repo)
         .env_remove("SIMGIT_WORKTREE_ROOT")
         .args(["add", "agent/x"])

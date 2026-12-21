@@ -183,7 +183,7 @@ fn unlock_of_an_absent_workspace_succeeds() {
 }
 
 fn bin_dir_first() -> std::ffi::OsString {
-    let bin = Path::new(env!("CARGO_BIN_EXE_simgit")).parent().unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_room")).parent().unwrap();
     let mut dirs = vec![bin.to_path_buf()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     std::env::join_paths(dirs).unwrap()

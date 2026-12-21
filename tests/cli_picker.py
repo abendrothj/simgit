@@ -2,7 +2,7 @@
 """Exercise workspace selection through a real PTY using only the Python stdlib.
 
 Run after cargo build: python3 tests/cli_picker.py
-Set SG to test a different binary. Supports the project's macOS/Linux targets.
+Set ROOM to test a different binary. Supports the project's macOS/Linux targets.
 """
 
 import errno
@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import time
 
-SG = str(Path(os.environ.get("SG", "target/debug/sg")).resolve())
+ROOM = str(Path(os.environ.get("ROOM", "target/debug/room")).resolve())
 
 
 def checked(cwd, *args):
@@ -31,7 +31,7 @@ def interact(repo, args, answers):
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(repo)
-        os.execve(SG, [SG, *args], {**os.environ, "SIMGIT_POPULATE": "checkout"})
+        os.execve(ROOM, [ROOM, *args], {**os.environ, "SIMGIT_POPULATE": "checkout"})
     output = bytearray()
     sent = 0
     reaped = False
@@ -100,7 +100,7 @@ def main():
         checked(repo, "git", "config", "user.name", "Test User")
         checked(repo, "git", "commit", "-qm", "initial", "--allow-empty")
         for name in ("alpha", "beta"):
-            checked(repo, SG, "run", name, "--path", str(root / name), "--", "true")
+            checked(repo, ROOM, "run", name, "--path", str(root / name), "--", "true")
         checked(repo, "git", "worktree", "add", "--detach", str(root / "detached"), "HEAD")
         # Git lists main first, then linked worktrees in path order.
         args = ["run", "--", "sh", "-c",
@@ -189,7 +189,7 @@ def main():
             line = [l for l in listing(repo).splitlines() if str(held) in l]
             assert len(line) == 1 and line[0].rstrip().endswith("[missing]") == marked, line
 
-        result = subprocess.run([SG, "run", "--", "true"], cwd=repo, capture_output=True, text=True)
+        result = subprocess.run([ROOM, "run", "--", "true"], cwd=repo, capture_output=True, text=True)
         assert result.returncode != 0 and "requires a terminal" in result.stderr, result
     print("OK: picker selection, retry, detached worktrees, missing workspaces, the main checkout, cancellation, terminal/argument passthrough, and noninteractive rejection")
 

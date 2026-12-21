@@ -11,16 +11,16 @@
 //!
 //! ```toml
 //! [dependencies]
-//! simgit-cli = { version = "0.6", default-features = false }
+//! room = { version = "0.6", default-features = false }
 //! ```
 //!
 //! One disposable worktree for one job:
 //!
 //! ```no_run
-//! use simgit::{AddOptions, Checkout, NewBranch, Outcome, Repo};
+//! use room::{AddOptions, Checkout, NewBranch, Outcome, Repo};
 //! use std::path::{Path, PathBuf};
 //!
-//! # fn main() -> simgit::Result<()> {
+//! # fn main() -> room::Result<()> {
 //! let repo = Repo::discover(Path::new("/src/project"))?;
 //! let mut options = AddOptions::new(Checkout::New(NewBranch::Generated));
 //! options.path = Some(PathBuf::from("/work/project-job-1"));

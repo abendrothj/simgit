@@ -60,7 +60,7 @@ impl Fixture {
     }
 
     fn command(&self) -> Command {
-        let mut command = isolated(env!("CARGO_BIN_EXE_sg"));
+        let mut command = isolated(env!("CARGO_BIN_EXE_room"));
         command
             .current_dir(&self.repo)
             .env("HOME", &self.root)

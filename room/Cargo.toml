@@ -1,6 +1,6 @@
 [package]
-name        = "simgit-cli"
-description = "simgit — disk-efficient copy-on-write Git worktrees for running many agents at once"
+name        = "room"
+description = "room — disk-efficient copy-on-write Git worktrees for running many agents at once"
 version.workspace     = true
 edition.workspace     = true
 rust-version.workspace = true
@@ -12,17 +12,19 @@ keywords    = ["git", "worktree", "copy-on-write", "agents", "cli"]
 categories  = ["command-line-utilities", "development-tools"]
 
 [lib]
-name = "simgit"
+name = "room"
 path = "src/lib.rs"
 
 [[bin]]
-name = "simgit"
-path = "src/bin/simgit.rs"
+name = "room"
+path = "src/bin/room.rs"
 required-features = ["cli"]
 
+# The old name, kept for a release or two so scripts and hooks calling it
+# keep working.
 [[bin]]
-name = "sg"
-path = "src/bin/sg.rs"
+name = "simgit"
+path = "src/bin/simgit.rs"
 required-features = ["cli"]
 
 [features]

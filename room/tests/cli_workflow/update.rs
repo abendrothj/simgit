@@ -45,7 +45,7 @@ impl FakeRelease {
         fs::create_dir_all(&fixture.tools).unwrap();
         fs::create_dir_all(&fixture.release).unwrap();
         for name in ["simgit", "sg"] {
-            fs::copy(env!("CARGO_BIN_EXE_simgit"), fixture.installed.join(name)).unwrap();
+            fs::copy(env!("CARGO_BIN_EXE_room"), fixture.installed.join(name)).unwrap();
         }
         let curl = fixture.tools.join("curl");
         fs::write(
@@ -330,7 +330,7 @@ fn update_refuses_homebrew_and_cargo_installs() {
     ] {
         fs::create_dir_all(folder).unwrap();
         let binary = folder.join("simgit");
-        fs::copy(env!("CARGO_BIN_EXE_simgit"), &binary).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_room"), &binary).unwrap();
         let before = fs::read(&binary).unwrap();
         let output = fixture
             .command(&binary)
@@ -601,7 +601,7 @@ fn update_run_as_sg_replaces_only_sg() {
 fn installed_at(fixture: &FakeRelease, folder: &Path) -> PathBuf {
     fs::create_dir_all(folder).unwrap();
     let binary = folder.join("simgit");
-    fs::copy(env!("CARGO_BIN_EXE_simgit"), &binary).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_room"), &binary).unwrap();
     let _ = fixture;
     binary
 }

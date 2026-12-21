@@ -132,7 +132,7 @@ fn backtrace_variables_never_add_stderr_lines_to_machine_errors() {
         ),
         (&fixture.repo, vec!["--json", "add", "--nonsense"], ""),
     ] {
-        for bin in [env!("CARGO_BIN_EXE_sg"), env!("CARGO_BIN_EXE_simgit")] {
+        for bin in [env!("CARGO_BIN_EXE_room"), env!("CARGO_BIN_EXE_simgit")] {
             let mut child = isolated(bin)
                 .current_dir(dir)
                 .env("GIT_CEILING_DIRECTORIES", &fixture.root)
@@ -367,10 +367,10 @@ fn doctor_reports_an_unavailable_forced_populate_mode() {
     );
 }
 
-/// `sg` is only an alias; the canonical name must identify itself as simgit
-/// and behave identically.
+/// `simgit` is only room's old name; it must identify itself as room and
+/// behave identically.
 #[test]
-fn canonical_binary_identifies_as_simgit_and_matches_the_alias() {
+fn simgit_alias_identifies_as_room_and_matches_room() {
     let fixture = Fixture::new();
     let version = isolated(env!("CARGO_BIN_EXE_simgit"))
         .arg("--version")
@@ -383,16 +383,16 @@ fn canonical_binary_identifies_as_simgit_and_matches_the_alias() {
     );
 
     fixture.create(&[]);
-    let alias = fixture.run(&["list", "--json"]);
-    success(&alias);
-    let canonical = isolated(env!("CARGO_BIN_EXE_simgit"))
+    let canonical = fixture.run(&["list", "--json"]);
+    success(&canonical);
+    let alias = isolated(env!("CARGO_BIN_EXE_simgit"))
         .current_dir(&fixture.repo)
         .env("SIMGIT_POPULATE", "checkout")
         .env_remove("SIMGIT_WORKTREE_ROOT")
         .args(["list", "--json"])
         .output()
         .unwrap();
-    success(&canonical);
+    success(&alias);
     assert_eq!(canonical.stdout, alias.stdout);
 }
 
@@ -409,7 +409,7 @@ fn doctor_outside_a_repository_reports_null_repository_fields() {
     fs::create_dir_all(&outside).unwrap();
 
     let doctor = |args: &[&str]| {
-        isolated(env!("CARGO_BIN_EXE_sg"))
+        isolated(env!("CARGO_BIN_EXE_room"))
             .current_dir(&outside)
             // Keep Git from discovering a repository above the temporary root.
             .env("GIT_CEILING_DIRECTORIES", &root)

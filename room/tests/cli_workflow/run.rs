@@ -28,7 +28,7 @@ fn run_creates_executes_and_gc_removes_the_agent_worktree_and_branch() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-q", "-m", "initial"]);
 
-    let sg = env!("CARGO_BIN_EXE_sg");
+    let sg = env!("CARGO_BIN_EXE_room");
     let run = isolated(sg)
         .current_dir(&repo)
         .args(["run", "agent/test", "--ephemeral", "--path"])
@@ -937,7 +937,7 @@ fn gc_cannot_reap_a_fresh_ephemeral_worktree_before_run_starts_its_command() {
              exit $status\n",
             armed = armed.display(),
             repo = fixture.repo.display(),
-            sg = env!("CARGO_BIN_EXE_sg"),
+            sg = env!("CARGO_BIN_EXE_room"),
             log = log.display(),
         ),
     );

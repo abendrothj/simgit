@@ -1,5 +1,5 @@
-//! The canonical `simgit` executable.
+//! `simgit`, room's old name, kept as an alias for a release or two.
 
 fn main() -> std::process::ExitCode {
-    simgit::run_cli()
+    room::run_cli()
 }
