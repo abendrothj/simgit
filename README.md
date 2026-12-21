@@ -15,7 +15,9 @@ owns the data.**
 
 room was called simgit until 0.6. Every installation also provides `simgit`
 as an alias for a release or two, so scripts and hooks calling it keep
-working.
+working. It reports itself as room, so an integration that checks
+`doctor --json`'s `identity` for `simgit` needs `room`. The `sg` alias is
+gone; an old `sg` left in your install directory stays on 0.5.
 
 ## What a worktree costs
 

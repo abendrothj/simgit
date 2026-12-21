@@ -428,7 +428,7 @@ fn unreached_head(
 pub(crate) enum Problem {
     /// Overlay worktrees cannot be sparse.
     SparseOverlay,
-    /// `SIMGIT_POPULATE=checkout` and required copy-on-write contradict.
+    /// `ROOM_POPULATE=checkout` and required copy-on-write contradict.
     CheckoutWithoutCow,
     /// A sparse directory names nothing that is a directory in the commit.
     SparseNotADirectory { directory: String },
@@ -485,11 +485,11 @@ impl fmt::Display for Problem {
                 f,
                 "a sparse checkout is not supported by the fuse-overlayfs backend: the lower \
                  layer is the whole baseline, so nothing is saved by narrowing the view. Use \
-                 SIMGIT_POPULATE=reflink or =checkout."
+                 ROOM_POPULATE=reflink or =checkout."
             ),
             Problem::CheckoutWithoutCow => write!(
                 f,
-                "SIMGIT_POPULATE=checkout conflicts with requiring copy-on-write"
+                "ROOM_POPULATE=checkout conflicts with requiring copy-on-write"
             ),
             Problem::SparseNotADirectory { directory } => write!(
                 f,
@@ -511,7 +511,7 @@ impl fmt::Display for Problem {
             Problem::NoWorktreeRoot { home } => write!(
                 f,
                 "{} has no parent directory for worktrees; give the worktree a path or set \
-                 SIMGIT_WORKTREE_ROOT",
+                 ROOM_WORKTREE_ROOT",
                 home.display()
             ),
             Problem::BranchKept { branch, .. } => write!(

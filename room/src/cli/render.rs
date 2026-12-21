@@ -44,10 +44,10 @@ fn problem_worded(problem: &Problem) -> String {
     match problem {
         Problem::SparseOverlay => "--sparse is not supported by the fuse-overlayfs backend: the \
                                    lower layer is the whole baseline, so nothing is saved by \
-                                   narrowing the view. Use SIMGIT_POPULATE=reflink or =checkout."
+                                   narrowing the view. Use ROOM_POPULATE=reflink or =checkout."
             .to_owned(),
         Problem::CheckoutWithoutCow => {
-            "SIMGIT_POPULATE=checkout conflicts with --require-cow".to_owned()
+            "ROOM_POPULATE=checkout conflicts with --require-cow".to_owned()
         }
         Problem::SparseNotADirectory { directory } => {
             format!("--sparse {directory} is not a directory in this commit")
@@ -61,7 +61,7 @@ fn problem_worded(problem: &Problem) -> String {
             path.display()
         ),
         Problem::NoWorktreeRoot { home } => format!(
-            "{} has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
+            "{} has no parent directory for worktrees; pass --path or set ROOM_WORKTREE_ROOT",
             home.display()
         ),
         Problem::BranchKept { branch, .. } => format!(
@@ -127,7 +127,7 @@ fn problem_worded(problem: &Problem) -> String {
 pub(crate) fn warning(warning: &Warning) -> String {
     match warning {
         Warning::InsideRepository { .. } => format!(
-            "warning: {warning}; pass --path outside the repository, or set SIMGIT_WORKTREE_ROOT"
+            "warning: {warning}; pass --path outside the repository, or set ROOM_WORKTREE_ROOT"
         ),
     }
 }
@@ -796,11 +796,11 @@ mod tests {
                 Problem::SparseOverlay,
                 "--sparse is not supported by the fuse-overlayfs backend: the lower \
                  layer is the whole baseline, so nothing is saved by narrowing the \
-                 view. Use SIMGIT_POPULATE=reflink or =checkout.",
+                 view. Use ROOM_POPULATE=reflink or =checkout.",
             ),
             (
                 Problem::CheckoutWithoutCow,
-                "SIMGIT_POPULATE=checkout conflicts with --require-cow",
+                "ROOM_POPULATE=checkout conflicts with --require-cow",
             ),
             (
                 Problem::SparseNotADirectory {
@@ -829,7 +829,7 @@ mod tests {
                 Problem::NoWorktreeRoot {
                     home: PathBuf::from("/"),
                 },
-                "/ has no parent directory for worktrees; pass --path or set SIMGIT_WORKTREE_ROOT",
+                "/ has no parent directory for worktrees; pass --path or set ROOM_WORKTREE_ROOT",
             ),
         ];
         for (problem, text) in pinned {

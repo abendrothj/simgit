@@ -395,7 +395,9 @@ concurrent `unlock` or `run` can see it empty for an instant and refuse it as
 Git's.
 
 `unlock` clears only locks whose content starts with `room:`, or `simgit:`
-from before the rename. A lock set with
+from before the rename. simgit 0.5 reads room's locks as Git's: its `unlock`
+refuses them but suggests `git worktree unlock`, which would free a lock still
+in use. Use room's `unlock` instead. A lock set with
 `git worktree lock`, perhaps to protect a worktree on removable media, is
 refused: the error names Git's reason, when it has one, and
 `git worktree unlock <path>`, and the lock stays. `run` on such a worktree is

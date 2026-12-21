@@ -37,7 +37,7 @@ pub struct RepositoryReport {
     pub is_main_worktree: bool,
     /// The mode a new worktree would get; `None` when there is none to use.
     pub populate_mode: Option<Mode>,
-    /// Why there is none, such as a `SIMGIT_POPULATE` this machine cannot honour.
+    /// Why there is none, such as a `ROOM_POPULATE` this machine cannot honour.
     pub populate_error: Option<String>,
     pub default_worktree_root: PathBuf,
     pub default_worktree_root_inside_repository: bool,
@@ -93,7 +93,7 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
     let root = lexical_normalize(&root);
     let probe = nearest_existing_directory(&root)?;
     let filesystem = filesystem_name(&probe);
-    // State in a format this simgit does not know may be laid out otherwise:
+    // State in a format this version does not know may be laid out otherwise:
     // report the format without probing in it or reading it.
     let format = state_format(repo).ok();
     let refused = check_format(repo).err();
@@ -101,7 +101,7 @@ fn doctor_in_repository(repo: &RepoContext) -> Result<Doctor> {
         None => cow::clone_supported(&repo.common_git_dir, &probe).ok(),
         Some(_) => cow_supported_without_repository(&probe),
     };
-    // A forced `SIMGIT_POPULATE` this machine cannot honour is a finding to
+    // A forced `ROOM_POPULATE` this machine cannot honour is a finding to
     // report, not a reason for `doctor` to fail.
     let (populate_mode, populate_error) = match &refused {
         Some(error) => (None, Some(format!("{error:#}"))),
