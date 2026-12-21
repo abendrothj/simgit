@@ -551,7 +551,7 @@ fn remove_keeps_an_unmounted_overlay_inside_a_clean_repository() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if args[0] == "remove" {
             assert!(!output.status.success(), "remove succeeded");
-            assert!(stderr.contains("simgit repair"), "{stderr}");
+            assert!(stderr.contains("room repair"), "{stderr}");
         }
     }
 

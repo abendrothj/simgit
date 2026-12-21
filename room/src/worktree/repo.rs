@@ -576,7 +576,7 @@ fn git_command_in_worktree(path: &Path) -> Result<Command> {
         }
         Ok(false) => bail!(
             "{} is not a Git worktree: it has no .git. If it is an overlay worktree \
-             whose mount is gone, run `simgit repair` to mount it again",
+             whose mount is gone, run `room repair` to mount it again",
             path.display()
         ),
         Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
