@@ -318,7 +318,7 @@ mod tests {
     use crate::worktree::repo::git_output_at;
     use crate::worktree::test_support::git;
     use crate::worktree::test_support::{Fixture, SpawnLoad};
-    use crate::worktree::{BranchOrigin, Refusal, Repo};
+    use crate::worktree::{BranchOrigin, Repo};
     use anyhow::{Context, Result};
     use std::fs;
     use std::path::PathBuf;
@@ -336,37 +336,15 @@ mod tests {
         };
         let created = create_worktree(&repo, &options, Some(claim))?;
 
-        // Blocking: a child forked by a parallel test holds the first claim's
-        // lock until it execs, so a fail-fast acquire can lose that race.
-        let claim = BranchClaim::acquire_blocking(&repo, "rel/branch")?;
+        // Under the spawn load a forked child may still hold the first claim:
+        // the claim waits for that copy rather than refusing.
+        let claim = BranchClaim::acquire(&repo, "rel/branch")?;
         let resolved = resolve_branch_worktree(&repo, "rel/branch", &options_at(existing), claim)?;
         match resolved {
             Resolved::Existing(path) => assert_eq!(path, created.target),
             Resolved::Created(_) => panic!("expected the existing worktree"),
         }
         Ok(())
-    }
-
-    /// `reuse_or_add`, retried on `ClaimHeld`: a child another test forked
-    /// holds the branch's claim until it execs, as the crate docs say.
-    fn reuse(
-        repo: &Repo,
-        branch: &str,
-        options: &ReuseOptions,
-    ) -> crate::worktree::Result<Workspace> {
-        let mut tries = 0;
-        loop {
-            match repo.reuse_or_add(branch, options) {
-                Err(error)
-                    if tries < 100
-                        && matches!(error.refusal(), Some(Refusal::ClaimHeld { .. })) =>
-                {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                result => return result,
-            }
-        }
     }
 
     fn options_at(path: PathBuf) -> ReuseOptions {
@@ -389,7 +367,7 @@ mod tests {
         let repo = Repo::discover(&fixture.repo)?;
         let path = fixture.root.join("feat");
 
-        let first = reuse(&repo, "feat", &options_at(path.clone()))?;
+        let first = repo.reuse_or_add("feat", &options_at(path.clone()))?;
         assert_eq!(first.path, path.canonicalize()?);
         let created = first.created.as_ref().context("a new worktree")?;
         assert_eq!(created.branch.as_deref(), Some("feat"));
@@ -399,14 +377,14 @@ mod tests {
         assert!(repo.reuse_or_add("feat", &ReuseOptions::default()).is_err());
         drop(first);
 
-        let reused = reuse(&repo, "feat", &ReuseOptions::default())?;
+        let reused = repo.reuse_or_add("feat", &ReuseOptions::default())?;
         assert!(reused.created.is_none());
         assert_eq!(reused.path, path.canonicalize()?);
         drop(reused);
         assert_eq!(lock_state(repo.context()?, &path), Some(false));
 
         git(&fixture.repo, ["branch", "topic"])?;
-        let attached = reuse(&repo, "topic", &options_at(fixture.root.join("topic")))?;
+        let attached = repo.reuse_or_add("topic", &options_at(fixture.root.join("topic")))?;
         let created = attached.created.as_ref().context("a new worktree")?;
         assert_eq!(created.origin(), BranchOrigin::Existing);
         assert_eq!(current_branch(&attached.path)?, "topic");
@@ -418,12 +396,14 @@ mod tests {
     fn reuse_or_add_recreates_a_worktree_deleted_by_hand() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let path = reuse(&repo, "feat", &options_at(fixture.root.join("feat")))?.path;
+        let path = repo
+            .reuse_or_add("feat", &options_at(fixture.root.join("feat")))?
+            .path;
         git(&path, ["commit", "-q", "--allow-empty", "-m", "work"])?;
         let head = git_output_at(&path, ["rev-parse", "HEAD"])?.stdout;
         fs::remove_dir_all(&path)?;
 
-        let again = reuse(&repo, "feat", &ReuseOptions::default())?;
+        let again = repo.reuse_or_add("feat", &ReuseOptions::default())?;
         let created = again.created.as_ref().context("created again")?;
         assert_eq!(created.origin(), BranchOrigin::Existing);
         assert!(again.created.is_some());
@@ -439,7 +419,9 @@ mod tests {
     fn reuse_refuses_creation_options_and_sets_the_lifetime() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
-        let path = reuse(&repo, "feat", &options_at(fixture.root.join("feat")))?.path;
+        let path = repo
+            .reuse_or_add("feat", &options_at(fixture.root.join("feat")))?
+            .path;
         let refused = [
             ReuseOptions {
                 base: Some("HEAD".into()),
@@ -466,9 +448,9 @@ mod tests {
             ephemeral: Some(ephemeral),
             ..ReuseOptions::default()
         };
-        drop(reuse(&repo, "feat", &lifetime(true))?);
+        drop(repo.reuse_or_add("feat", &lifetime(true))?);
         assert!(marker.exists());
-        drop(reuse(&repo, "feat", &lifetime(false))?);
+        drop(repo.reuse_or_add("feat", &lifetime(false))?);
         assert!(!marker.exists());
 
         let main = current_branch(&fixture.repo)?;

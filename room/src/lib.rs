@@ -80,8 +80,11 @@
 //!   lookup, and `PATH` for `fuse-overlayfs`.
 //! - [`Repo`] is `Send + Sync`. Concurrent operations are serialized by file
 //!   locks held per open file, so two threads conflict exactly as two
-//!   processes do. A child process forked while another thread holds one keeps
-//!   it until it execs: a [`Refusal::ClaimHeld`] in that window passes on retry.
+//!   processes do. A child process forked while another thread holds a claim
+//!   keeps a copy of it until it execs. A claim whose file names no live
+//!   process is waited for, up to a second, so [`Refusal::ClaimHeld`] almost
+//!   always means another allocation holds it; a caller whose own children can
+//!   take longer to exec may still retry it.
 //! - Exactly three options destroy work Git cannot give back:
 //!   [`RemoveOptions::discard_dirty`], [`GcOptions::discard_dirty`] and
 //!   [`BranchDeletion::Unmerged`].

@@ -1190,10 +1190,8 @@ mod tests {
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         drop(claim);
-        // Released, and nothing of the refused allocation holds it. Blocking:
-        // a child forked by a parallel test holds the claim's file until it
-        // execs, so a fail-fast acquire can lose that race.
-        drop(BranchClaim::acquire_blocking(repo.context()?, "race")?);
+        // Released, and nothing of the refused allocation holds it.
+        drop(BranchClaim::acquire(repo.context()?, "race")?);
         assert!(!branch_exists(repo.context()?, "race")?);
         Ok(())
     }

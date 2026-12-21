@@ -8,7 +8,10 @@ use super::repo::state_dir;
 use super::{overlay, Repo, RepoContext, Target};
 use anyhow::{bail, Context, Result};
 use std::fs;
+use std::io;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(super) fn worktree_lock_path(repo: &RepoContext, target: &Path) -> Result<PathBuf> {
@@ -372,9 +375,77 @@ fn open_claim_file(repo: &RepoContext, kind: &str, key: &[u8]) -> Result<fs::Fil
     fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(&path)
         .with_context(|| format!("open {}", path.display()))
+}
+
+/// How long a claim no live process holds is waited for. A child process
+/// forked while the claim was held keeps a copy of it until it execs, which
+/// takes milliseconds; a second is room for a loaded machine.
+const LEFTOVER_WAIT: Duration = Duration::from_secs(1);
+
+/// The OS lock on a claim file. While held, the file names its holder's pid,
+/// so a copy of a released claim can be told from a live holder.
+struct HeldClaim {
+    file: fs::File,
+}
+
+impl HeldClaim {
+    /// The pid is a hint, not the lock: on a full disk the claim still holds,
+    /// and a waiter only waits out `LEFTOVER_WAIT` before refusing.
+    fn new(file: fs::File) -> Self {
+        let _ = file
+            .set_len(0)
+            .and_then(|()| file.write_all_at(std::process::id().to_string().as_bytes(), 0));
+        Self { file }
+    }
+
+    /// Take `file`'s lock, waiting up to `LEFTOVER_WAIT` while no live process
+    /// holds it. `None` when a live holder or a copy that outlives the wait
+    /// keeps it.
+    fn try_take(file: fs::File) -> io::Result<Option<Self>> {
+        let deadline = Instant::now() + LEFTOVER_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self::new(file))),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
+            if holder_alive(&file) || Instant::now() >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn take(file: fs::File) -> io::Result<Self> {
+        file.lock()?;
+        Ok(Self::new(file))
+    }
+}
+
+impl Drop for HeldClaim {
+    fn drop(&mut self) {
+        // Cleared while still held, so a copy a forked child keeps afterwards
+        // reads as nobody's.
+        let _ = self.file.set_len(0);
+    }
+}
+
+/// True while the claim file names a live process. Empty once released, and
+/// empty too while simgit 0.5, which writes no pid, holds it. A file that
+/// cannot be read names nobody, so it is waited out like a leftover copy.
+fn holder_alive(file: &fs::File) -> bool {
+    let mut buffer = [0; 16];
+    let Ok(read) = file.read_at(&mut buffer, 0) else {
+        return false;
+    };
+    let pid = std::str::from_utf8(&buffer[..read])
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok());
+    pid.is_some_and(|pid| pid > 0 && process_alive(pid))
 }
 
 /// A stable file name for a key: claims live in flat directories, and a branch
@@ -396,20 +467,19 @@ fn key_digest(key: &[u8]) -> String {
 /// second allocator fails immediately and changes nothing, and a killed one
 /// leaves no claim for two others to both take over.
 pub(super) struct PathClaim {
-    _file: fs::File,
+    _held: HeldClaim,
 }
 
 impl PathClaim {
     pub(crate) fn acquire(repo: &RepoContext, target: &Path) -> Result<Self> {
         let file = open_claim_file(repo, "paths", target.as_os_str().as_encoded_bytes())?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => {
+        match HeldClaim::try_take(file)
+            .with_context(|| format!("claim the worktree path {}", target.display()))?
+        {
+            Some(held) => Ok(Self { _held: held }),
+            None => {
                 let what = Claim::Path(target.to_path_buf());
                 Err(Refused::new(repo, Refusal::ClaimHeld { what }).into())
-            }
-            Err(fs::TryLockError::Error(error)) => {
-                Err(error).with_context(|| format!("claim the worktree path {}", target.display()))
             }
         }
     }
@@ -425,7 +495,7 @@ impl PathClaim {
 /// once, a killed one releases it with its process, and there is no stale
 /// claim to take over.
 pub(crate) struct BranchClaim {
-    _file: fs::File,
+    _held: HeldClaim,
 }
 
 impl BranchClaim {
@@ -435,14 +505,11 @@ impl BranchClaim {
 
     pub(crate) fn acquire(repo: &RepoContext, branch: &str) -> Result<Self> {
         let file = Self::open(repo, branch)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => {
+        match HeldClaim::try_take(file).with_context(|| format!("claim the branch '{branch}'"))? {
+            Some(held) => Ok(Self { _held: held }),
+            None => {
                 let what = Claim::Branch(branch.to_owned());
                 Err(Refused::new(repo, Refusal::ClaimHeld { what }).into())
-            }
-            Err(fs::TryLockError::Error(error)) => {
-                Err(error).with_context(|| format!("claim the branch '{branch}'"))
             }
         }
     }
@@ -450,9 +517,8 @@ impl BranchClaim {
     /// Like `acquire`, but waits for the holder instead of failing.
     pub(crate) fn acquire_blocking(repo: &RepoContext, branch: &str) -> Result<Self> {
         let file = Self::open(repo, branch)?;
-        file.lock()
-            .with_context(|| format!("claim the branch '{branch}'"))?;
-        Ok(Self { _file: file })
+        let held = HeldClaim::take(file).with_context(|| format!("claim the branch '{branch}'"))?;
+        Ok(Self { _held: held })
     }
 }
 
@@ -859,6 +925,66 @@ mod tests {
             ),
             "{error:?}"
         );
+        Ok(())
+    }
+
+    /// A child process forked while a claim was held keeps a copy of it until
+    /// it execs. A copy left once the claim is released is waited for; a
+    /// claim a live holder still holds is refused at once.
+    #[test]
+    fn a_released_claim_still_held_by_a_copy_is_waited_for() -> Result<()> {
+        use crate::worktree::error::{refusal_of, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+
+        let held = BranchClaim::acquire(&repo, "copied")?;
+        let started = std::time::Instant::now();
+        let error = BranchClaim::acquire(&repo, "copied").err().unwrap();
+        assert!(matches!(
+            refusal_of(&error),
+            Some(Refusal::ClaimHeld { .. })
+        ));
+        assert!(started.elapsed() < Duration::from_millis(500));
+
+        // The copy shares the open file, as a forked child's does.
+        let copy = held._held.file.try_clone()?;
+        drop(held);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(copy);
+        });
+        let _claim = BranchClaim::acquire(&repo, "copied")?;
+        release.join().unwrap();
+        Ok(())
+    }
+
+    /// A copy that outlives the wait, or a holder that names no pid, is
+    /// refused like any other holder once the wait is over.
+    #[test]
+    fn a_copy_that_stays_is_refused_after_the_wait() -> Result<()> {
+        use crate::worktree::error::{refusal_of, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = discover_repo(&fixture.repo)?;
+        let target = fixture.root.join("wt");
+        let held = PathClaim::acquire(&repo, &target)?;
+        let _copy = held._held.file.try_clone()?;
+        drop(held);
+        let started = std::time::Instant::now();
+        let error = PathClaim::acquire(&repo, &target).err().unwrap();
+        assert!(matches!(
+            refusal_of(&error),
+            Some(Refusal::ClaimHeld { .. })
+        ));
+        assert!(started.elapsed() >= LEFTOVER_WAIT);
+
+        // simgit 0.5 holds a claim without naming itself: waited out, then refused.
+        let old = open_claim_file(&repo, "branches", b"old")?;
+        old.try_lock()?;
+        let error = BranchClaim::acquire(&repo, "old").err().unwrap();
+        assert!(matches!(
+            refusal_of(&error),
+            Some(Refusal::ClaimHeld { .. })
+        ));
         Ok(())
     }
 
