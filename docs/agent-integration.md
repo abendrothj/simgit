@@ -551,6 +551,13 @@ authority, and keep what safe cleanup refuses.
 | `already_absent: true` | `Removed::already_absent` |
 | `list --json` | `Repo::list`, a `Worktree` each |
 | `unlock <path>`, `was_locked`, `owner_pid` | `Repo::unlock`, `Unlocked` |
+| `run <branch>`'s workspace and lock | `Repo::reuse_or_add`, a `Workspace` held until dropped |
+| `run --path`, `--base`, `--sparse`, `--ephemeral`/`--persistent` | `ReuseOptions` |
+| the lock `run` holds while its command runs | `Repo::lock`, a `WorktreeLock` |
+| the hook's pull request fetch | `Repo::fetch_pull_request(number)`, the head commit |
+| `gc --json`, `reaped`, `skipped` | `Repo::gc(&GcOptions::new(age))`, a `GcReport` with a `SkipReason` each |
+| `prune --json`, with `--all` | `Repo::prune`, `PruneOptions::all`, a `PruneReport` |
+| `repair` | `Repo::repair`, a `RepairReport` |
 | `--commit -m <message>` | `RemoveOptions::commit` |
 | `--delete-branch`, with `--delete-unmerged` | `BranchDeletion::Merged`, `BranchDeletion::Unmerged` |
 | `--discard-dirty` | `RemoveOptions::discard_dirty` |
@@ -571,9 +578,12 @@ shows each worktree's lock; one whose holder is `LockHolder::Simgit` with
 like the command, refuses while that process runs and refuses Git's own lock.
 Then reuse the worktree, or clean it up with `remove_if_unchanged`.
 
+`Repo::gc` is the same repository-wide sweep as the command: with a short
+`older_than` it can reap a clean worktree another job is about to start in, so
+run it as maintenance, not as one job's cleanup.
+
 The library's own contract (absolute paths, the environment it reads, threads,
-the two destructive options) is in its crate documentation. `run`'s
-workspaces, `gc`, `prune` and `repair` are not in the library yet.
+the three destructive options) is in its crate documentation.
 
 ## Claude Code
 

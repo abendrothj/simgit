@@ -19,6 +19,7 @@ impl Error {
     }
 
     /// The chain inside, for the CLI layer to word.
+    #[cfg(feature = "cli")]
     pub(crate) fn inner(&self) -> &anyhow::Error {
         &self.0
     }
@@ -45,11 +46,14 @@ pub(crate) fn refused_of(error: &anyhow::Error) -> Option<&Refused> {
 #[derive(Debug)]
 pub(crate) struct Refused {
     pub(crate) refusal: Refusal,
+    #[cfg(feature = "cli")]
     pub(crate) main_checkout: PathBuf,
+    #[cfg(feature = "cli")]
     pub(crate) step: Option<Step>,
 }
 
 impl Refused {
+    #[cfg(feature = "cli")]
     pub(crate) fn new(repo: &RepoContext, refusal: Refusal) -> Self {
         Self {
             refusal,
@@ -58,11 +62,23 @@ impl Refused {
         }
     }
 
+    /// Without the CLI layer nothing words the way forward.
+    #[cfg(not(feature = "cli"))]
+    pub(crate) fn new(_: &RepoContext, refusal: Refusal) -> Self {
+        Self { refusal }
+    }
+
+    #[cfg(feature = "cli")]
     pub(crate) fn at(self, step: Step) -> Self {
         Self {
             step: Some(step),
             ..self
         }
+    }
+
+    #[cfg(not(feature = "cli"))]
+    pub(crate) fn at(self, _: Step) -> Self {
+        self
     }
 }
 
@@ -99,6 +115,8 @@ pub(crate) enum Step {
     Reuse,
     /// Clearing a lock simgit left behind.
     Unlock,
+    /// Taking the in-use lock, as `run` does.
+    Lock,
 }
 
 /// Who holds a worktree's lock.
@@ -426,6 +444,27 @@ pub(crate) enum Problem {
     },
     /// The lock on `path` changed between reading and clearing it.
     Relocked { path: PathBuf },
+    /// A base, sparse directories or required copy-on-write were given for a
+    /// worktree that is reused, not created.
+    CreationOnly,
+    /// The path `given` is not where `branch`'s worktree is registered.
+    PathMismatch {
+        given: PathBuf,
+        registered: PathBuf,
+        branch: Option<String>,
+    },
+    /// A base was given for a branch that exists.
+    BaseOnExistingBranch,
+    /// The main checkout cannot be marked ephemeral or persistent.
+    LifetimeOnMain { path: PathBuf },
+    /// Recreating `path`, deleted by hand, failed with `cause` after its
+    /// registration was dropped, losing these settings.
+    ReattachDropped {
+        path: PathBuf,
+        ephemeral: bool,
+        sparse: Vec<String>,
+        cause: anyhow::Error,
+    },
 }
 
 impl fmt::Display for Problem {
@@ -469,9 +508,10 @@ impl fmt::Display for Problem {
                 "the worktree is removed, but branch {branch} was not deleted; remove the \
                  branch by name to retry"
             ),
-            Problem::StillLocked { context, .. } => write!(
+            Problem::StillLocked { path, context, .. } => write!(
                 f,
-                "{context}the worktree is still locked; release its lock to remove it"
+                "{context}{} is still locked; release its lock to remove it",
+                path.display()
             ),
             Problem::Relocked { path } => write!(
                 f,
@@ -479,6 +519,60 @@ impl fmt::Display for Problem {
                  what holds it",
                 path.display()
             ),
+            Problem::CreationOnly => write!(
+                f,
+                "a base, sparse directories and required copy-on-write apply only when \
+                 creating a worktree"
+            ),
+            Problem::PathMismatch {
+                given,
+                registered,
+                branch,
+            } => write!(
+                f,
+                "{} does not match the worktree registered for {}: {}",
+                given.display(),
+                branch
+                    .as_deref()
+                    .map_or("it".to_owned(), |branch| format!("branch '{branch}'")),
+                registered.display()
+            ),
+            Problem::BaseOnExistingBranch => {
+                write!(
+                    f,
+                    "a base applies only to a new branch, not one that exists"
+                )
+            }
+            Problem::LifetimeOnMain { path } => write!(
+                f,
+                "only a linked worktree can be marked ephemeral or persistent, and {} is the \
+                 main checkout",
+                path.display()
+            ),
+            Problem::ReattachDropped {
+                path,
+                ephemeral,
+                sparse,
+                ..
+            } => {
+                let mut lost = Vec::new();
+                if *ephemeral {
+                    lost.push("as ephemeral".to_owned());
+                }
+                if !sparse.is_empty() {
+                    lost.push(format!("with sparse directories {}", sparse.join(", ")));
+                }
+                let lost = match lost.is_empty() {
+                    true => String::new(),
+                    false => format!("; to keep its settings, create it {}", lost.join(" and ")),
+                };
+                write!(
+                    f,
+                    "the registration of {}, which was deleted by hand, was dropped before \
+                     this failed{lost}",
+                    path.display()
+                )
+            }
         }
     }
 }
@@ -486,9 +580,9 @@ impl fmt::Display for Problem {
 impl std::error::Error for Problem {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Problem::BranchKept { cause, .. } | Problem::StillLocked { cause, .. } => {
-                Some(cause.as_ref())
-            }
+            Problem::BranchKept { cause, .. }
+            | Problem::StillLocked { cause, .. }
+            | Problem::ReattachDropped { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
     }
@@ -564,6 +658,22 @@ mod tests {
             },
             Problem::Relocked {
                 path: PathBuf::from("/wt"),
+            },
+            Problem::CreationOnly,
+            Problem::PathMismatch {
+                given: PathBuf::from("/a"),
+                registered: PathBuf::from("/b"),
+                branch: Some("feat".to_owned()),
+            },
+            Problem::BaseOnExistingBranch,
+            Problem::LifetimeOnMain {
+                path: PathBuf::from("/repo"),
+            },
+            Problem::ReattachDropped {
+                path: PathBuf::from("/wt"),
+                ephemeral: true,
+                sparse: vec!["docs".to_owned()],
+                cause: anyhow::anyhow!("failed"),
             },
         ];
         for problem in problems {

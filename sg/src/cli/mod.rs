@@ -65,10 +65,11 @@ pub mod update;
 
 use crate::worktree::locks::unlock_reference;
 use crate::worktree::remove::remove_reference;
-use crate::worktree::{emit, LockHolder, Mode, Repo, Worktree};
+use crate::worktree::{LockHolder, Mode, PruneOptions, Repo, SkipReason, Worktree};
 use clap::{Parser, Subcommand};
 use render::Wording;
 use serde_json::json;
+use std::path::PathBuf;
 
 /// simgit — native copy-on-write Git worktrees.
 #[derive(Parser)]
@@ -453,9 +454,149 @@ fn remove(args: args::RemoveArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Print a JSON report, pretty, as every `--json` command does.
+pub(crate) fn emit(value: &serde_json::Value) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+    );
+}
+
+/// A skip reason as `gc --json` and `prune --json` name it.
+fn skip_label(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::Persistent => "persistent",
+        SkipReason::Locked => "locked",
+        SkipReason::RecentlyActive => "recently-active",
+        SkipReason::UnreachedCommits => "unreached-commits",
+        SkipReason::Dirty => "dirty",
+        SkipReason::StatusFailed => "status-failed",
+        SkipReason::RemoveFailed => "remove-failed",
+    }
+}
+
+/// Paths as the JSON reports print them.
+fn displayed(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect()
+}
+
+/// Skipped worktrees or kept registrations as the JSON reports print them.
+fn with_reasons(skipped: &[(PathBuf, SkipReason)]) -> Vec<serde_json::Value> {
+    skipped
+        .iter()
+        .map(|(path, why)| json!({ "worktree": path.display().to_string(), "reason": skip_label(*why) }))
+        .collect()
+}
+
+fn gc(args: args::GcArgs, json: bool) -> anyhow::Result<()> {
+    let repo = Repo::discover(&std::env::current_dir()?)?;
+    let report = repo.gc(&args.options()?)?;
+    if json {
+        emit(&json!({
+            "dry_run": args.dry_run,
+            "reaped": displayed(&report.reaped),
+            "skipped": with_reasons(&report.skipped),
+            "retained_branches": report.retained_branches,
+            "deleted_branches": report.deleted_branches,
+        }));
+        return Ok(());
+    }
+    let verb = if args.dry_run { "would reap" } else { "reaped" };
+    for path in &report.reaped {
+        println!("{verb}: {}", path.display());
+    }
+    for (path, why) in &report.skipped {
+        eprintln!("skipped ({}): {}", skip_label(*why), path.display());
+    }
+    for branch in &report.retained_branches {
+        eprintln!("retained unmerged branch: {branch}");
+    }
+    for branch in &report.deleted_branches {
+        println!("deleted branch: {branch}");
+    }
+    println!("{verb} {} worktree(s)", report.reaped.len());
+    Ok(())
+}
+
+fn prune(args: args::PruneArgs, json: bool) -> anyhow::Result<()> {
+    let repo = Repo::discover(&std::env::current_dir()?)?;
+    let report = repo.prune(&PruneOptions { all: args.all })?;
+    if json {
+        emit(&json!({
+            "pruned": report.pruned_baselines,
+            "pruned_registrations": displayed(&report.pruned_registrations),
+            "kept_registrations": with_reasons(&report.kept_registrations),
+            "retained": report.retained_baselines,
+            "retained_bytes": report.retained_bytes,
+            "cache_busy": report.cache_busy,
+        }));
+        return Ok(());
+    }
+    for (path, reason) in &report.kept_registrations {
+        let why = match reason {
+            SkipReason::Dirty => "it holds uncommitted work",
+            SkipReason::UnreachedCommits => "its detached HEAD is a commit no ref reaches",
+            _ => "cannot tell whether it holds work",
+        };
+        eprintln!("kept stale registration {}: {why}", path.display());
+    }
+    // Reported even when 0: "pruned 0 cached baseline(s)" alone reads as
+    // "nothing happened", and a registration is what `doctor` calls stale.
+    println!(
+        "pruned {} stale registration(s)",
+        report.pruned_registrations.len()
+    );
+    println!(
+        "pruned {} cached baseline(s); {} retained ({:.1} MiB)",
+        report.pruned_baselines.len(),
+        report.retained_baselines.len(),
+        report.retained_bytes as f64 / (1024.0 * 1024.0)
+    );
+    if report.cache_busy {
+        println!("baseline cache in use by an allocation; run prune again once it finishes");
+    }
+    Ok(())
+}
+
+fn repair(json: bool) -> anyhow::Result<()> {
+    let report = Repo::discover(&std::env::current_dir()?)?.repair()?;
+    if json {
+        emit(&json!({
+            "repaired": displayed(&report.repaired),
+            "healthy": displayed(&report.healthy),
+            "failed": report.failed.iter().map(|(p, error)| json!({
+                "worktree": p.display().to_string(), "error": error
+            })).collect::<Vec<_>>(),
+        }));
+    } else {
+        for path in &report.repaired {
+            println!("repaired: {}", path.display());
+        }
+        for path in &report.healthy {
+            println!("healthy: {}", path.display());
+        }
+        for (path, error) in &report.failed {
+            eprintln!("failed: {}: {error}", path.display());
+        }
+        println!("repaired {} overlay worktree(s)", report.repaired.len());
+    }
+    if report.failed.is_empty() {
+        Ok(())
+    } else {
+        anyhow::bail!(
+            "{} overlay worktree(s) could not be repaired",
+            report.failed.len()
+        )
+    }
+}
+
 /// Runs the command; a failure comes back as the diagnostic to print.
 fn run() -> std::result::Result<(), String> {
     restore_default_sigpipe();
+    let _ = crate::worktree::NOTICE.set(|notice| eprintln!("{notice}"));
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     hook::check_requires_before_parsing(&arguments)
         .map_err(|error| format_error(&render::links(&error, Wording::Cli)))?;
@@ -493,9 +634,9 @@ fn run() -> std::result::Result<(), String> {
         Commands::Run(args) => launch::run_in_worktree(args, json),
         Commands::Unlock(args) => unlock(args, json),
         Commands::Hook(args) => hook::hook(args, json),
-        Commands::Gc(args) => crate::worktree::gc(args.into(), json),
-        Commands::Prune(args) => crate::worktree::prune(args.into(), json),
-        Commands::Repair => crate::worktree::repair(json),
+        Commands::Gc(args) => gc(args, json),
+        Commands::Prune(args) => prune(args, json),
+        Commands::Repair => repair(json),
         Commands::Update(args) => update::update(args, json),
     };
     if result.is_ok() {

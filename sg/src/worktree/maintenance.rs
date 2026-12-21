@@ -10,57 +10,182 @@ use super::remove::{
     admin_holds_uncommitted, head_unreached, registration_holds_uncommitted, teardown_worktree,
 };
 use super::repo::{
-    canonical_path, discover_repo, git_common_command, git_failure, git_output_common,
+    canonical_path, git_common_command, git_failure, git_output_common,
     output_retrying_half_written_registration,
 };
-use super::{cow, emit, overlay, RepoContext};
+use super::{cow, overlay, BranchDeletion, Error, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
-use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Default)]
-pub struct WorktreePrune {
+/// What [`Repo::prune`] drops besides stale registrations.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct PruneOptions {
     /// Also delete every cached baseline, including recently used and
-    /// still-reachable entries. Fails, to be retried, while an allocation is
+    /// still-reachable ones. Fails, to be retried, while an allocation is
     /// using the cache.
     pub all: bool,
 }
 
-#[derive(Default)]
-pub struct WorktreeGc {
-    /// Also allow GC to remove persistent worktrees. Without it, only
-    /// ephemeral worktrees are reaped.
+/// Which worktrees [`Repo::gc`] reaps. By default only ephemeral worktrees
+/// that are clean, unlocked and idle for `older_than`, keeping their branches.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct GcOptions {
+    /// Also reap persistent worktrees.
     pub include_persistent: bool,
-
-    /// Only reap worktrees whose branch starts with this prefix.
+    /// Only worktrees whose branch starts with this.
     pub prefix: Option<String>,
-
-    /// Reap worktrees idle at least this long (e.g. 90s, 30m, 24h, 7d).
-    pub older_than: String,
-
-    /// Reap worktrees with uncommitted changes, discarding those changes.
+    /// Only worktrees idle at least this long. Zero makes every worktree due,
+    /// including a clean one another process is about to start work in.
+    pub older_than: Duration,
+    /// Reap worktrees with uncommitted changes too, discarding them.
+    /// Destructive.
     pub discard_dirty: bool,
-
-    /// Delete each reaped worktree's branch.
-    pub delete_branches: bool,
-
-    /// Permit deleting branches that are not merged. Requires
-    /// --delete-branches.
-    pub delete_unmerged: bool,
-
-    /// Report what would be reaped without removing anything.
+    /// Delete each reaped worktree's branch: `Merged` keeps a branch that is
+    /// not merged, `Unmerged` deletes it too (destructive). `NoCommitLost` is
+    /// refused.
+    pub delete_branches: Option<BranchDeletion>,
+    /// Report what would be reaped, removing nothing.
     pub dry_run: bool,
+}
+
+impl GcOptions {
+    /// Reap ephemeral worktrees idle at least `older_than`; the rest default
+    /// to off.
+    pub fn new(older_than: Duration) -> Self {
+        Self {
+            include_persistent: false,
+            prefix: None,
+            older_than,
+            discard_dirty: false,
+            delete_branches: None,
+            dry_run: false,
+        }
+    }
+}
+
+/// Why `gc` left a worktree, or `prune` a stale registration, in place.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[non_exhaustive]
+pub enum SkipReason {
+    /// Not ephemeral, and persistent worktrees were not included.
+    Persistent,
+    /// Locked, by a simgit process or by Git.
+    Locked,
+    /// Used more recently than `older_than`.
+    RecentlyActive,
+    /// Detached at a commit no ref reaches, which removing it would lose.
+    UnreachedCommits,
+    /// Holds uncommitted work.
+    Dirty,
+    /// Its state could not be read, so nothing about it could be judged.
+    StatusFailed,
+    /// Removing it failed.
+    RemoveFailed,
+}
+
+/// What [`Repo::gc`] did, or under `dry_run` would do.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct GcReport {
+    pub reaped: Vec<PathBuf>,
+    pub skipped: Vec<(PathBuf, SkipReason)>,
+    /// Branches of reaped worktrees kept because they are not merged. Both
+    /// branch lists stay empty under `dry_run`, which does not work out which
+    /// branches deleting would take.
+    pub retained_branches: Vec<String>,
+    pub deleted_branches: Vec<String>,
+}
+
+/// What [`Repo::prune`] did.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct PruneReport {
+    /// Registrations of worktrees deleted by hand, dropped. A corrupt one is
+    /// named by its registration directory.
+    pub pruned_registrations: Vec<PathBuf>,
+    /// Stale registrations kept because they may hold work: `Dirty`,
+    /// `UnreachedCommits`, or `StatusFailed` when that cannot be told.
+    pub kept_registrations: Vec<(PathBuf, SkipReason)>,
+    /// Cached baselines deleted, and those kept, by name.
+    pub pruned_baselines: Vec<String>,
+    pub retained_baselines: Vec<String>,
+    pub retained_bytes: u64,
+    /// An allocation was using the cache, so no baseline was deleted; prune
+    /// again once it finishes.
+    pub cache_busy: bool,
+}
+
+/// What [`Repo::repair`] found among overlay worktrees.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct RepairReport {
+    /// Remounted.
+    pub repaired: Vec<PathBuf>,
+    /// Mounted already.
+    pub healthy: Vec<PathBuf>,
+    /// Could not be remounted, with why.
+    pub failed: Vec<(PathBuf, String)>,
+}
+
+impl Repo {
+    /// Reap idle worktrees; see [`GcOptions`]. Every worktree it leaves is in
+    /// the report with the reason: a failed removal skips that worktree, and
+    /// a branch it cannot delete is retained.
+    pub fn gc(&self, options: &GcOptions) -> crate::worktree::Result<GcReport> {
+        run_gc(self.context(), options).map_err(Error::new)
+    }
+
+    /// Drop the registrations of worktrees deleted by hand, when that loses
+    /// nothing, and cached baselines unused for seven days or whose commit
+    /// nothing reaches any more (with `all`, every one). A baseline an
+    /// allocation is using is never deleted, and is not waited for.
+    pub fn prune(&self, options: &PruneOptions) -> crate::worktree::Result<PruneReport> {
+        (|| {
+            let repo = self.context();
+            let registrations = prune_git_worktrees(repo)?;
+            remove_dead_pending(repo);
+            cow::remove_dead_probes(&repo.common_git_dir);
+            remove_dead_fetch_refs(repo);
+            let baselines = prune_baseline_cache(repo, options.all, &|| overlay_lowers(repo))?;
+            Ok(PruneReport {
+                pruned_registrations: registrations.pruned,
+                kept_registrations: registrations.kept,
+                pruned_baselines: baselines.removed,
+                retained_baselines: baselines.retained,
+                retained_bytes: baselines.retained_bytes,
+                cache_busy: baselines.cache_busy,
+            })
+        })()
+        .map_err(Error::new)
+    }
+
+    /// Remount overlay worktrees whose mount is gone, as after a reboot. One
+    /// that cannot be remounted is in the report, not an error.
+    pub fn repair(&self) -> crate::worktree::Result<RepairReport> {
+        let repo = self.context();
+        let mut report = RepairReport::default();
+        for (worktree, _) in overlay::registrations(repo) {
+            match overlay::repair(repo, &worktree) {
+                Ok(true) => report.repaired.push(worktree),
+                Ok(false) => report.healthy.push(worktree),
+                Err(error) => report.failed.push((worktree, error.to_string())),
+            }
+        }
+        Ok(report)
+    }
 }
 
 /// What a registration prune did: the registrations it dropped, and the stale
 /// ones it kept because they may hold work, each with gc's reason for it:
-/// `dirty`, `unreached-commits`, or `status-failed` when it cannot tell.
+/// `Dirty`, `UnreachedCommits`, or `StatusFailed` when it cannot tell.
 pub(super) struct RegistrationPrune {
     pub(super) pruned: Vec<PathBuf>,
-    pub(super) kept: Vec<(PathBuf, &'static str)>,
+    pub(super) kept: Vec<(PathBuf, SkipReason)>,
 }
 
 /// Drop stale registrations in one pass over Git's admin dirs, all under the
@@ -92,7 +217,7 @@ pub(super) fn prune_git_worktrees(repo: &RepoContext) -> Result<RegistrationPrun
             // Missing or empty: the entry names no worktree at all.
             Ok(None) => None,
             Err(()) => {
-                outcome.kept.push((admin, "status-failed"));
+                outcome.kept.push((admin, SkipReason::StatusFailed));
                 continue;
             }
         };
@@ -103,7 +228,9 @@ pub(super) fn prune_git_worktrees(repo: &RepoContext) -> Result<RegistrationPrun
                 (Ok(true), _) | (_, Ok(true)) => continue,
                 (Ok(false), Ok(false)) => {}
                 _ => {
-                    outcome.kept.push((worktree.clone(), "status-failed"));
+                    outcome
+                        .kept
+                        .push((worktree.clone(), SkipReason::StatusFailed));
                     continue;
                 }
             }
@@ -118,22 +245,22 @@ pub(super) fn prune_git_worktrees(repo: &RepoContext) -> Result<RegistrationPrun
         match head_safe_to_drop(repo, &admin) {
             Some(true) => {}
             Some(false) => {
-                outcome.kept.push((label, "unreached-commits"));
+                outcome.kept.push((label, SkipReason::UnreachedCommits));
                 continue;
             }
             None => {
-                outcome.kept.push((label, "status-failed"));
+                outcome.kept.push((label, SkipReason::StatusFailed));
                 continue;
             }
         }
         match admin_holds_uncommitted(repo, &admin) {
             Ok(false) => {}
             Ok(true) => {
-                outcome.kept.push((label, "dirty"));
+                outcome.kept.push((label, SkipReason::Dirty));
                 continue;
             }
             Err(_) => {
-                outcome.kept.push((label, "status-failed"));
+                outcome.kept.push((label, SkipReason::StatusFailed));
                 continue;
             }
         }
@@ -181,64 +308,6 @@ fn head_safe_to_drop(repo: &RepoContext, admin: &Path) -> Option<bool> {
     }
 }
 
-pub fn prune(args: WorktreePrune, json: bool) -> Result<()> {
-    let repo = discover_repo(&std::env::current_dir()?)?;
-    // Pruning a registration is a mutation of the Git registry, and it is the
-    // one `doctor` reports as stale, so it has to be reported here too:
-    // "pruned 0 cached baseline(s)" reads as "nothing happened".
-    let registrations = prune_git_worktrees(&repo)?;
-    remove_dead_pending(&repo);
-    cow::remove_dead_probes(&repo.common_git_dir);
-    remove_dead_fetch_refs(&repo);
-    // Under --json these are part of the report: a failure below must still
-    // be the only stderr line.
-    if !json {
-        for (path, reason) in &registrations.kept {
-            let why = match *reason {
-                "dirty" => "it holds uncommitted work",
-                "unreached-commits" => "its detached HEAD is a commit no ref reaches",
-                _ => "cannot tell whether it holds work",
-            };
-            eprintln!("kept stale registration {}: {why}", path.display());
-        }
-    }
-    let pruned_registrations: Vec<String> = registrations
-        .pruned
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    let outcome = prune_baseline_cache(&repo, args.all, &|| overlay_lowers(&repo))?;
-
-    if json {
-        emit(&json!({
-            "pruned": outcome.removed,
-            "pruned_registrations": pruned_registrations,
-            "kept_registrations": registrations.kept
-                .iter()
-                .map(|(p, why)| json!({ "worktree": p.display().to_string(), "reason": why }))
-                .collect::<Vec<_>>(),
-            "retained": outcome.retained,
-            "retained_bytes": outcome.retained_bytes,
-            "cache_busy": outcome.cache_busy,
-        }));
-        return Ok(());
-    }
-    println!(
-        "pruned {} stale registration(s)",
-        pruned_registrations.len()
-    );
-    println!(
-        "pruned {} cached baseline(s); {} retained ({:.1} MiB)",
-        outcome.removed.len(),
-        outcome.retained.len(),
-        outcome.retained_bytes as f64 / (1024.0 * 1024.0)
-    );
-    if outcome.cache_busy {
-        println!("baseline cache in use by an allocation; run prune again once it finishes");
-    }
-    Ok(())
-}
-
 /// The baselines mounted overlays use as their lower layer.
 fn overlay_lowers(repo: &RepoContext) -> HashSet<PathBuf> {
     overlay::registrations(repo)
@@ -283,100 +352,19 @@ fn commit_reachable(repo: &RepoContext, commit: &str) -> Result<bool> {
     Ok(unreached.stdout.is_empty())
 }
 
-pub fn gc(args: WorktreeGc, json: bool) -> Result<()> {
-    let repo = discover_repo(&std::env::current_dir()?)?;
-    let outcome = run_gc(&repo, &args)?;
-
-    if json {
-        emit(&json!({
-            "dry_run": args.dry_run,
-            "reaped": outcome.reaped
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>(),
-            "skipped": outcome.skipped
-                .iter()
-                .map(|(p, why)| json!({ "worktree": p.display().to_string(), "reason": why }))
-                .collect::<Vec<_>>(),
-            "retained_branches": outcome.retained_branches,
-            "deleted_branches": outcome.deleted_branches,
-        }));
-    } else {
-        let verb = if args.dry_run { "would reap" } else { "reaped" };
-        for path in &outcome.reaped {
-            println!("{verb}: {}", path.display());
-        }
-        for (path, why) in &outcome.skipped {
-            eprintln!("skipped ({why}): {}", path.display());
-        }
-        for branch in &outcome.retained_branches {
-            eprintln!("retained unmerged branch: {branch}");
-        }
-        for branch in &outcome.deleted_branches {
-            println!("deleted branch: {branch}");
-        }
-        println!("{verb} {} worktree(s)", outcome.reaped.len());
-    }
-    Ok(())
-}
-
-pub fn repair(json_output: bool) -> Result<()> {
-    let repo = discover_repo(&std::env::current_dir()?)?;
-    let mut repaired = Vec::new();
-    let mut healthy = Vec::new();
-    let mut failed = Vec::new();
-    for (worktree, _) in overlay::registrations(&repo) {
-        match overlay::repair(&repo, &worktree) {
-            Ok(true) => repaired.push(worktree),
-            Ok(false) => healthy.push(worktree),
-            Err(error) => failed.push((worktree, error.to_string())),
-        }
-    }
-    if json_output {
-        emit(&json!({
-            "repaired": repaired.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "healthy": healthy.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-            "failed": failed.iter().map(|(p, error)| json!({
-                "worktree": p.display().to_string(), "error": error
-            })).collect::<Vec<_>>(),
-        }));
-    } else {
-        for path in &repaired {
-            println!("repaired: {}", path.display());
-        }
-        for path in &healthy {
-            println!("healthy: {}", path.display());
-        }
-        for (path, error) in &failed {
-            eprintln!("failed: {}: {error}", path.display());
-        }
-        println!("repaired {} overlay worktree(s)", repaired.len());
-    }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        bail!("{} overlay worktree(s) could not be repaired", failed.len())
-    }
-}
-
-pub(super) struct GcOutcome {
-    pub(super) reaped: Vec<PathBuf>,
-    pub(super) skipped: Vec<(PathBuf, &'static str)>,
-    pub(super) retained_branches: Vec<String>,
-    pub(super) deleted_branches: Vec<String>,
-}
-
 /// Core reaping logic, separated from output for testability. Returns the
 /// worktrees reaped (or that would be, under `--dry-run`) and those skipped.
-pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome> {
-    // Refuse before reaping anything: on its own --delete-unmerged relaxes a
-    // deletion that is never attempted.
-    if args.delete_unmerged && !args.delete_branches {
-        bail!("--delete-unmerged only relaxes branch deletion; pass --delete-branches too");
-    }
-    let older_than = parse_duration(&args.older_than)?;
+pub(super) fn run_gc(repo: &RepoContext, args: &GcOptions) -> Result<GcReport> {
+    // Refused before reaping anything.
+    let force = match args.delete_branches {
+        Some(BranchDeletion::NoCommitLost) => {
+            bail!("gc deletes reaped branches when merged, or always; not by NoCommitLost")
+        }
+        deletion => deletion == Some(BranchDeletion::Unmerged),
+    };
+    let older_than = args.older_than;
     let mut reaped: Vec<PathBuf> = Vec::new();
-    let mut skipped: Vec<(PathBuf, &'static str)> = Vec::new();
+    let mut skipped: Vec<(PathBuf, SkipReason)> = Vec::new();
     let mut retained_branches = Vec::new();
     let mut deleted_branches = Vec::new();
     let mut reaped_branches = Vec::new();
@@ -400,7 +388,7 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
             }
         }
         if !args.include_persistent && !admin_is_ephemeral(admin.as_deref()) {
-            skipped.push((entry.path.clone(), "persistent"));
+            skipped.push((entry.path.clone(), SkipReason::Persistent));
             continue;
         }
         let locked = match &admin {
@@ -410,12 +398,12 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
         match locked {
             Some(false) => {}
             Some(true) => {
-                skipped.push((entry.path.clone(), "locked"));
+                skipped.push((entry.path.clone(), SkipReason::Locked));
                 continue;
             }
             // No lock found to rule out: nothing about it can be judged.
             None => {
-                skipped.push((entry.path.clone(), "status-failed"));
+                skipped.push((entry.path.clone(), SkipReason::StatusFailed));
                 continue;
             }
         }
@@ -423,18 +411,18 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
             // Say so: a user who just created and merged a workspace and then
             // followed the documented `gc --older-than 1h` otherwise sees no
             // mention of it at all.
-            skipped.push((entry.path.clone(), "recently-active"));
+            skipped.push((entry.path.clone(), SkipReason::RecentlyActive));
             continue;
         }
         // Commits only this worktree's HEAD holds would dangle; no flag allows it.
         if entry.branch.is_none() {
             match head_unreached(repo, entry.head.as_deref()) {
                 Ok(true) => {
-                    skipped.push((entry.path.clone(), "unreached-commits"));
+                    skipped.push((entry.path.clone(), SkipReason::UnreachedCommits));
                     continue;
                 }
                 Err(_) => {
-                    skipped.push((entry.path.clone(), "status-failed"));
+                    skipped.push((entry.path.clone(), SkipReason::StatusFailed));
                     continue;
                 }
                 Ok(false) => {}
@@ -450,11 +438,11 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
             };
             match dirty {
                 Ok(true) => {
-                    skipped.push((entry.path.clone(), "dirty"));
+                    skipped.push((entry.path.clone(), SkipReason::Dirty));
                     continue;
                 }
                 Err(_) => {
-                    skipped.push((entry.path.clone(), "status-failed"));
+                    skipped.push((entry.path.clone(), SkipReason::StatusFailed));
                     continue;
                 }
                 Ok(false) => {}
@@ -466,22 +454,22 @@ pub(super) fn run_gc(repo: &RepoContext, args: &WorktreeGc) -> Result<GcOutcome>
         }
         match teardown_worktree(repo, &entry.path, args.discard_dirty) {
             Ok(()) => {
-                if args.delete_branches && entry.branch.is_some() {
+                if args.delete_branches.is_some() && entry.branch.is_some() {
                     reaped_branches.push(short.to_owned());
                 }
                 reaped.push(entry.path)
             }
-            Err(_) => skipped.push((entry.path, "remove-failed")),
+            Err(_) => skipped.push((entry.path, SkipReason::RemoveFailed)),
         }
     }
     if !reaped_branches.is_empty() {
         (deleted_branches, retained_branches) =
-            delete_branches_together(repo, reaped_branches, args.delete_unmerged);
+            delete_branches_together(repo, reaped_branches, force);
     }
 
     // No closing prune: gc drops only what it reaps, and everything it skipped
     // or never selected keeps its registration.
-    Ok(GcOutcome {
+    Ok(GcReport {
         reaped,
         skipped,
         retained_branches,
@@ -656,30 +644,6 @@ pub(crate) fn drop_branch_if_reached(repo: &RepoContext, branch: &str) -> Result
     Err(git_failure("delete worktree branch", &deleted))
 }
 
-/// Parse a compact duration like `90s`, `30m`, `24h`, `7d`. A bare number is
-/// seconds.
-fn parse_duration(text: &str) -> Result<Duration> {
-    let text = text.trim();
-    let split = text
-        .find(|c: char| c.is_ascii_alphabetic())
-        .unwrap_or(text.len());
-    let (value, unit) = text.split_at(split);
-    let count: u64 = value
-        .parse()
-        .with_context(|| format!("invalid duration '{text}'"))?;
-    let multiplier = match unit {
-        "s" | "" => 1,
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86400,
-        other => bail!("invalid duration unit '{other}' (use s, m, h, or d)"),
-    };
-    let seconds = count
-        .checked_mul(multiplier)
-        .with_context(|| format!("duration '{text}' is too large"))?;
-    Ok(Duration::from_secs(seconds))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,16 +663,101 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
+    /// `Repo::gc` says why it left each worktree it did not reap.
     #[test]
-    fn parse_duration_accepts_units_and_rejects_overflow() {
-        assert_eq!(parse_duration("90s").unwrap(), Duration::from_secs(90));
-        assert_eq!(parse_duration("30m").unwrap(), Duration::from_secs(1800));
-        assert_eq!(parse_duration("24h").unwrap(), Duration::from_secs(86_400));
-        assert_eq!(parse_duration("7d").unwrap(), Duration::from_secs(604_800));
-        assert_eq!(parse_duration("45").unwrap(), Duration::from_secs(45));
-        assert!(parse_duration("5w").is_err());
-        assert!(parse_duration("abc").is_err());
-        assert!(parse_duration("18446744073709551615d").is_err());
+    fn gc_reports_each_skip_reason_through_the_library() -> Result<()> {
+        use crate::worktree::{AddOptions, Checkout, NewBranch, Repo};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let add = |name: &str, checkout, ephemeral| {
+            let mut options = AddOptions::new(checkout);
+            options.path = Some(fixture.root.join(name));
+            options.ephemeral = ephemeral;
+            repo.add(&options).map(|added| added.path)
+        };
+        let named = |name: &str| Checkout::New(NewBranch::Named(name.into()));
+        let persistent = add("persistent", named("persistent"), false)?;
+        let locked = add("locked", named("locked"), true)?;
+        let dirty = add("dirty", named("dirty"), true)?;
+        let detached = add("detached", Checkout::Detached, true)?;
+        let clean = add("clean", named("clean"), true)?;
+        let _held = repo.lock(&locked)?;
+        fs::write(dirty.join("new"), "work")?;
+        git(
+            &detached,
+            ["commit", "-q", "--allow-empty", "-m", "only here"],
+        )?;
+        let sorted = |mut skipped: Vec<(PathBuf, SkipReason)>| {
+            skipped.sort();
+            skipped
+        };
+
+        let recent = repo.gc(&GcOptions::new(Duration::from_secs(3600)))?;
+        assert!(recent.reaped.is_empty());
+        assert_eq!(
+            sorted(recent.skipped),
+            sorted(vec![
+                (persistent.clone(), SkipReason::Persistent),
+                (locked.clone(), SkipReason::Locked),
+                (dirty.clone(), SkipReason::RecentlyActive),
+                (detached.clone(), SkipReason::RecentlyActive),
+                (clean.clone(), SkipReason::RecentlyActive),
+            ])
+        );
+
+        let due = repo.gc(&GcOptions {
+            dry_run: true,
+            ..GcOptions::new(Duration::ZERO)
+        })?;
+        assert_eq!(due.reaped, vec![clean.clone()]);
+        assert_eq!(
+            sorted(due.skipped),
+            sorted(vec![
+                (persistent, SkipReason::Persistent),
+                (locked, SkipReason::Locked),
+                (dirty, SkipReason::Dirty),
+                (detached, SkipReason::UnreachedCommits),
+            ])
+        );
+        assert!(clean.is_dir(), "a dry run removes nothing");
+        assert_eq!(
+            repo.gc(&GcOptions::new(Duration::ZERO))?.reaped,
+            vec![clean.clone()]
+        );
+        assert!(!clean.exists());
+        Ok(())
+    }
+
+    /// `Repo::prune` drops the registration a worktree deleted by hand left,
+    /// unless it holds the only reference to a commit, and reports both.
+    #[test]
+    fn prune_reports_registrations_through_the_library() -> Result<()> {
+        use crate::worktree::{AddOptions, Checkout, NewBranch, Repo};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let add = |name: &str, checkout| {
+            let mut options = AddOptions::new(checkout);
+            options.path = Some(fixture.root.join(name));
+            repo.add(&options).map(|added| added.path)
+        };
+        let gone = add("gone", Checkout::New(NewBranch::Named("gone".into())))?;
+        let detached = add("detached", Checkout::Detached)?;
+        git(
+            &detached,
+            ["commit", "-q", "--allow-empty", "-m", "only here"],
+        )?;
+        fs::remove_dir_all(&gone)?;
+        fs::remove_dir_all(&detached)?;
+
+        let report = repo.prune(&PruneOptions::default())?;
+        assert_eq!(report.pruned_registrations, vec![gone]);
+        assert_eq!(
+            report.kept_registrations,
+            vec![(detached, SkipReason::UnreachedCommits)]
+        );
+        assert!(!report.cache_busy);
+        assert!(repo.repair()?.failed.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -741,14 +790,16 @@ mod tests {
         mark_ephemeral(&other)?;
 
         // Ephemeral-only is the default selection; nothing has to ask for it.
-        let args = WorktreeGc {
+        let args = GcOptions {
             prefix: Some("exp".to_owned()),
-            older_than: "0s".to_owned(),
-            ..Default::default()
+            ..GcOptions::new(Duration::ZERO)
         };
         let outcome = run_gc(&repo, &args)?;
         assert_eq!(outcome.reaped, vec![eph]);
-        assert_eq!(outcome.skipped, vec![(keep.clone(), "persistent")]);
+        assert_eq!(
+            outcome.skipped,
+            vec![(keep.clone(), SkipReason::Persistent)]
+        );
 
         let branches: Vec<_> = list_worktrees(&repo)?
             .iter()
@@ -786,11 +837,10 @@ mod tests {
         let gc = |discard_dirty| {
             run_gc(
                 &repo,
-                &WorktreeGc {
-                    older_than: "0s".to_owned(),
+                &GcOptions {
                     include_persistent: true,
                     discard_dirty,
-                    ..Default::default()
+                    ..GcOptions::new(Duration::ZERO)
                 },
             )
         };
@@ -798,7 +848,11 @@ mod tests {
         assert!(outcome.reaped.is_empty());
         let mut skipped = outcome.skipped;
         skipped.sort();
-        let mut expected: Vec<_> = dirty.iter().cloned().map(|path| (path, "dirty")).collect();
+        let mut expected: Vec<_> = dirty
+            .iter()
+            .cloned()
+            .map(|path| (path, SkipReason::Dirty))
+            .collect();
         expected.sort();
         assert_eq!(skipped, expected);
         // The skipped worktrees still hold every kind of uncommitted work.
@@ -842,16 +896,15 @@ mod tests {
         for discard_dirty in [false, true] {
             let outcome = run_gc(
                 &repo,
-                &WorktreeGc {
-                    older_than: "0s".to_owned(),
+                &GcOptions {
                     discard_dirty,
-                    ..Default::default()
+                    ..GcOptions::new(Duration::ZERO)
                 },
             )?;
             assert!(outcome.reaped.is_empty());
             assert_eq!(
                 outcome.skipped,
-                vec![(detached.clone(), "unreached-commits")]
+                vec![(detached.clone(), SkipReason::UnreachedCommits)]
             );
         }
         assert!(detached.is_dir());
@@ -870,9 +923,8 @@ mod tests {
 
         let outcome = run_gc(
             &repo,
-            &WorktreeGc {
-                older_than: "0s".to_owned(),
-                ..Default::default()
+            &GcOptions {
+                ..GcOptions::new(Duration::ZERO)
             },
         )?;
         assert_eq!(outcome.reaped, vec![detached]);
@@ -901,13 +953,15 @@ mod tests {
 
         let outcome = run_gc(
             &repo,
-            &WorktreeGc {
-                older_than: "1h".to_owned(),
-                ..Default::default()
+            &GcOptions {
+                ..GcOptions::new(Duration::from_secs(3600))
             },
         )?;
         assert!(outcome.reaped.is_empty());
-        assert_eq!(outcome.skipped, vec![(fresh.clone(), "recently-active")]);
+        assert_eq!(
+            outcome.skipped,
+            vec![(fresh.clone(), SkipReason::RecentlyActive)]
+        );
         assert!(fresh.is_dir());
         Ok(())
     }
@@ -929,11 +983,10 @@ mod tests {
 
         let outcome = run_gc(
             &repo,
-            &WorktreeGc {
-                older_than: "0s".to_owned(),
+            &GcOptions {
                 include_persistent: true,
-                delete_branches: true,
-                ..Default::default()
+                delete_branches: Some(BranchDeletion::Merged),
+                ..GcOptions::new(Duration::ZERO)
             },
         )?;
         assert_eq!(outcome.reaped, vec![target]);
@@ -963,11 +1016,10 @@ mod tests {
 
         let outcome = run_gc(
             &repo,
-            &WorktreeGc {
-                older_than: "0s".to_owned(),
+            &GcOptions {
                 include_persistent: true,
-                delete_branches: true,
-                ..Default::default()
+                delete_branches: Some(BranchDeletion::Merged),
+                ..GcOptions::new(Duration::ZERO)
             },
         )?;
         assert_eq!(outcome.reaped, vec![target]);
@@ -996,55 +1048,16 @@ mod tests {
 
         let outcome = run_gc(
             &repo,
-            &WorktreeGc {
-                older_than: "0s".to_owned(),
+            &GcOptions {
                 include_persistent: true,
-                delete_branches: true,
-                delete_unmerged: true,
-                ..Default::default()
+                delete_branches: Some(BranchDeletion::Unmerged),
+                ..GcOptions::new(Duration::ZERO)
             },
         )?;
         assert_eq!(outcome.reaped, vec![target]);
         assert!(outcome.retained_branches.is_empty());
         assert_eq!(outcome.deleted_branches, vec!["agent/unmerged"]);
         assert!(!branch_exists(&repo, "agent/unmerged")?);
-        Ok(())
-    }
-
-    #[test]
-    fn gc_refuses_delete_unmerged_without_delete_branches() -> Result<()> {
-        let fixture = Fixture::new()?;
-        let repo = discover_repo(&fixture.repo)?;
-        let base = resolve_commit(&repo, "HEAD")?;
-        let target = fixture.root.join("kept");
-        add_git_worktree(
-            &repo,
-            "agent/kept",
-            &target,
-            &base,
-            WorktreeKind::NewBranch,
-            &[],
-        )?;
-
-        let outcome = run_gc(
-            &repo,
-            &WorktreeGc {
-                older_than: "0s".to_owned(),
-                include_persistent: true,
-                delete_unmerged: true,
-                ..Default::default()
-            },
-        );
-        let error = match outcome {
-            Ok(_) => panic!("--delete-unmerged alone must be refused"),
-            Err(error) => error,
-        };
-        assert!(
-            error.to_string().contains("--delete-branches"),
-            "error must name the missing flag: {error}"
-        );
-        assert!(target.is_dir(), "nothing may be reaped before validation");
-        assert!(branch_exists(&repo, "agent/kept")?);
         Ok(())
     }
 

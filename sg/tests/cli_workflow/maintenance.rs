@@ -382,3 +382,23 @@ fn prune_retries_a_reachability_check_that_met_a_placeholder_head() {
     assert!(failed.exists(), "the wrapper never failed a check");
     assert!(!baseline.exists(), "prune kept a baseline nothing reaches");
 }
+
+/// `--delete-unmerged` only relaxes `--delete-branches`; on its own it is
+/// refused, naming the flag it needs, before anything is reaped.
+#[test]
+fn gc_refuses_delete_unmerged_without_delete_branches() {
+    let fixture = Fixture::new();
+    fixture.create(&[]);
+    let output = fixture.run(&[
+        "gc",
+        "--include-persistent",
+        "--older-than",
+        "0s",
+        "--delete-unmerged",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--delete-branches"), "stderr: {stderr}");
+    assert!(fixture.worktree.is_dir(), "nothing may be reaped first");
+    assert!(branch_exists(&fixture.repo, "chat/test"));
+}

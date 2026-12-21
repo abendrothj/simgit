@@ -31,8 +31,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      # The library must build without the command-line layer and its crates.
-      - run: cargo build --no-default-features --lib --locked
+      # The library must build, lint-clean, without the command-line layer and
+      # its crates.
+      - run: cargo clippy --no-default-features --lib --locked -- -D warnings
       # The release workflow signs SHA256SUMS only on a tag; run the same
       # commands with a throwaway key on every push so they cannot rot.
       - name: Exercise release signing
@@ -59,6 +60,7 @@ jobs:
       # `--locked` catches a stale Cargo.lock here rather than at release
       # time, where the build already uses it.
       - run: cargo test --all --locked
+      - run: cargo test --no-default-features --lib --locked
       - run: python3 tests/cli_picker.py
 
   minimums:

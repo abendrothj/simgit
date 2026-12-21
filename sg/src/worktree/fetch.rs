@@ -5,7 +5,7 @@ use super::locks::{process_alive, temp_owner};
 use super::repo::{
     git_common_command, git_failure, git_output_common, output_retrying_half_written_registration,
 };
-use super::RepoContext;
+use super::{Error, Repo, RepoContext};
 use anyhow::{bail, Result};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
@@ -14,6 +14,16 @@ use std::process::Stdio;
 /// Where a fetch lands: `<pid>-<uuid>` under this prefix, so that `prune`
 /// can tell a killed create's ref from a running one's.
 const FETCH_REFS: &str = "refs/simgit/fetch/";
+
+impl Repo {
+    /// Fetch pull request `number`'s head from the `origin` remote and return
+    /// its commit, for a worktree to start from: GitHub's `pull/<n>/head`, else
+    /// GitLab's `merge-requests/<n>/head`. No ref is left behind, and no
+    /// credential prompt is shown: one that would be needed fails the fetch.
+    pub fn fetch_pull_request(&self, number: u64) -> crate::worktree::Result<String> {
+        fetch_change(self.context(), &number.to_string()).map_err(Error::new)
+    }
+}
 
 /// Fetch a change's head from origin as Claude Code does natively, trying the
 /// GitHub ref and then the GitLab one, and return its commit.
@@ -133,4 +143,40 @@ fn fetch_complaint(stderr: &str) -> &str {
         .find(|line| line.starts_with("fatal:"))
         .or_else(|| lines.next_back())
         .unwrap_or("no error output")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::worktree::repo::git_output_at;
+    use crate::worktree::test_support::{git, Fixture};
+    use crate::worktree::Repo;
+    use anyhow::Result;
+
+    /// A pull request's head is fetched from origin and its temporary ref
+    /// deleted; one origin lacks is an error.
+    #[test]
+    fn fetch_pull_request_returns_the_head_commit() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let origin = fixture.root.join("origin.git");
+        let origin_arg = origin.to_str().expect("utf-8 path");
+        git(&fixture.repo, ["clone", "-q", "--bare", ".", origin_arg])?;
+        git(&fixture.repo, ["remote", "add", "origin", origin_arg])?;
+        git(
+            &fixture.repo,
+            ["commit", "-q", "--allow-empty", "-m", "change"],
+        )?;
+        git(
+            &fixture.repo,
+            ["push", "-q", "origin", "HEAD:refs/pull/7/head"],
+        )?;
+        let head = git_output_at(&fixture.repo, ["rev-parse", "HEAD"])?.stdout;
+        git(&fixture.repo, ["reset", "-q", "--hard", "HEAD~"])?;
+        let repo = Repo::discover(&fixture.repo)?;
+
+        assert_eq!(repo.fetch_pull_request(7)?, String::from_utf8(head)?.trim());
+        assert!(repo.fetch_pull_request(9).is_err());
+        let left = git_output_at(&fixture.repo, ["for-each-ref", "refs/simgit/"])?.stdout;
+        assert!(left.is_empty(), "{}", String::from_utf8_lossy(&left));
+        Ok(())
+    }
 }

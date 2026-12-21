@@ -139,7 +139,7 @@ impl Repo {
         Ok(Added {
             path: created.target,
             branch: created.branch,
-            branch_created: matches!(options.checkout, Checkout::New(_)),
+            branch_created: created.branch_created,
             base: created.base,
             mode: created.mode,
             ephemeral: options.ephemeral,
@@ -151,8 +151,10 @@ impl Repo {
 pub(crate) struct CreatedWorktree {
     pub(crate) target: PathBuf,
     pub(crate) branch: Option<String>,
+    pub(crate) branch_created: bool,
     pub(super) base: String,
     pub(crate) mode: Mode,
+    pub(crate) ephemeral: bool,
     pub(crate) warnings: Vec<Warning>,
 }
 
@@ -291,8 +293,10 @@ pub(crate) fn create_worktree(
     Ok(CreatedWorktree {
         target,
         branch: branch.map(str::to_owned),
+        branch_created: kind == WorktreeKind::NewBranch,
         base,
         mode,
+        ephemeral: options.ephemeral,
         warnings,
     })
 }

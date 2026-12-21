@@ -4,7 +4,9 @@ use super::doctor::StaleRegistration;
 use super::error::LockHolder;
 use super::locks::{holder_at, lock_present, worktree_lock_path, RegistryLock};
 use super::maintenance::registered_worktree;
-use super::repo::{absolute_path, canonical_path, git_failure, git_output_at, git_output_common};
+#[cfg(feature = "cli")]
+use super::repo::absolute_path;
+use super::repo::{canonical_path, git_failure, git_output_at, git_output_common};
 use super::{overlay, Mode, Repo, RepoContext, Target};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -62,6 +64,7 @@ pub(crate) fn short_branch(reference: &str) -> &str {
 /// Whether a removal target names a filesystem location rather than a branch.
 /// Branch names may contain slashes, so only the spellings Git rejects as ref
 /// names — absolute and explicitly relative paths — are decided here.
+#[cfg(feature = "cli")]
 pub(super) fn spec_is_path(spec: &str) -> bool {
     Path::new(spec).is_absolute()
         || spec == "."
@@ -90,6 +93,7 @@ pub(super) enum TargetLookup {
 /// Resolve a user-supplied worktree reference — an explicit path, a branch
 /// name, or (when omitted) the worktree containing the current directory — to
 /// an absolute worktree path.
+#[cfg(feature = "cli")]
 pub(super) fn lookup_worktree_target(
     repo: &RepoContext,
     target: Option<&str>,
@@ -105,6 +109,7 @@ pub(super) fn lookup_worktree_target(
 /// `lookup_worktree_target` against a listing of the registry already made,
 /// so a caller that needs the entry too lists it once. The reference is tried
 /// as a path first, then as a branch.
+#[cfg(feature = "cli")]
 pub(super) fn lookup_worktree_target_in(
     repo: &RepoContext,
     entries: &[WorktreeEntry],
@@ -497,7 +502,6 @@ pub(crate) fn worktree_dirty(worktree: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use crate::worktree::add::WorktreeKind;
-    use crate::worktree::remove::teardown_worktree;
     use crate::worktree::repo::{canonical_path, discover_repo, resolve_commit};
     use crate::worktree::test_support::{add_git_worktree, Fixture};
     use anyhow::Result;
@@ -634,6 +638,7 @@ mod tests {
     /// that survives is not a worktree, and resolving it as one is what strands a
     /// retried cleanup on `fatal: not a git repository`.
     #[test]
+    #[cfg(feature = "cli")]
     fn an_unregistered_leftover_directory_does_not_resolve_as_a_worktree() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
@@ -654,7 +659,7 @@ mod tests {
             _ => panic!("a registered worktree must resolve as found"),
         }
 
-        teardown_worktree(&repo, &target, false)?;
+        crate::worktree::remove::teardown_worktree(&repo, &target, false)?;
         fs::create_dir_all(&target)?;
 
         match lookup_worktree_target(&repo, Some(&spec))? {

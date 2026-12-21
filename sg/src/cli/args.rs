@@ -1,11 +1,11 @@
 //! The arguments of the commands whose work is in the library, and their
 //! conversion into its options.
 
-use crate::worktree::{
-    AddOptions, BranchDeletion, Checkout, NewBranch, RemoveOptions, WorktreeGc, WorktreePrune,
-};
+use crate::worktree::{AddOptions, BranchDeletion, Checkout, GcOptions, NewBranch, RemoveOptions};
+use anyhow::{bail, Context};
 use clap::Args;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Args)]
 pub struct AddArgs {
@@ -133,12 +133,6 @@ pub struct PruneArgs {
     pub all: bool,
 }
 
-impl From<PruneArgs> for WorktreePrune {
-    fn from(args: PruneArgs) -> Self {
-        Self { all: args.all }
-    }
-}
-
 #[derive(Args)]
 pub struct GcArgs {
     /// Also allow GC to remove persistent worktrees. Without it, only
@@ -172,16 +166,67 @@ pub struct GcArgs {
     pub dry_run: bool,
 }
 
-impl From<GcArgs> for WorktreeGc {
-    fn from(args: GcArgs) -> Self {
-        Self {
-            include_persistent: args.include_persistent,
-            prefix: args.prefix,
-            older_than: args.older_than,
-            discard_dirty: args.discard_dirty,
-            delete_branches: args.delete_branches,
-            delete_unmerged: args.delete_unmerged,
-            dry_run: args.dry_run,
-        }
+impl GcArgs {
+    /// The options these flags ask for.
+    pub(super) fn options(&self) -> anyhow::Result<GcOptions> {
+        let delete_branches = match (self.delete_branches, self.delete_unmerged) {
+            (false, false) => None,
+            (true, false) => Some(BranchDeletion::Merged),
+            (true, true) => Some(BranchDeletion::Unmerged),
+            // Refused before reaping anything: on its own it relaxes a
+            // deletion that is never attempted.
+            (false, true) => {
+                bail!("--delete-unmerged only relaxes branch deletion; pass --delete-branches too")
+            }
+        };
+        Ok(GcOptions {
+            include_persistent: self.include_persistent,
+            prefix: self.prefix.clone(),
+            discard_dirty: self.discard_dirty,
+            delete_branches,
+            dry_run: self.dry_run,
+            ..GcOptions::new(parse_duration(&self.older_than)?)
+        })
+    }
+}
+
+/// `--older-than`: a count of seconds, minutes, hours or days (`90s`, `30m`,
+/// `24h`, `7d`); a bare count is seconds.
+fn parse_duration(text: &str) -> anyhow::Result<Duration> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let (value, unit) = text.split_at(split);
+    let count: u64 = value
+        .parse()
+        .with_context(|| format!("invalid duration '{text}'"))?;
+    let multiplier = match unit {
+        "s" | "" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        other => bail!("invalid duration unit '{other}' (use s, m, h, or d)"),
+    };
+    let seconds = count
+        .checked_mul(multiplier)
+        .with_context(|| format!("duration '{text}' is too large"))?;
+    Ok(Duration::from_secs(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_duration_accepts_units_and_rejects_overflow() {
+        assert_eq!(parse_duration("90s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse_duration("30m").unwrap(), Duration::from_secs(1800));
+        assert_eq!(parse_duration("24h").unwrap(), Duration::from_secs(86_400));
+        assert_eq!(parse_duration("7d").unwrap(), Duration::from_secs(604_800));
+        assert_eq!(parse_duration("45").unwrap(), Duration::from_secs(45));
+        assert!(parse_duration("5w").is_err());
+        assert!(parse_duration("abc").is_err());
+        assert!(parse_duration("18446744073709551615d").is_err());
     }
 }

@@ -3,7 +3,7 @@
 pub(crate) mod notice;
 pub(crate) mod release;
 
-use crate::worktree::emit;
+use crate::cli::emit;
 use anyhow::{bail, Context, Result};
 use clap::Args;
 use release::{

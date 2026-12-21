@@ -1,11 +1,11 @@
 use super::add::still_locked;
 use super::error::{Claim, LockHolder, Problem, Refusal, Refused, Step};
-use super::registry::{
-    list_worktrees, lookup_target, lookup_worktree_target, worktree_admin_dir, TargetLookup,
-};
+#[cfg(feature = "cli")]
+use super::registry::lookup_worktree_target;
+use super::registry::{list_worktrees, lookup_target, worktree_admin_dir, TargetLookup};
 use super::remove::remove_file_if_present;
 use super::repo::state_dir;
-use super::{overlay, shell_quote, Repo, RepoContext, Target};
+use super::{overlay, Repo, RepoContext, Target};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,10 @@ pub(super) fn lock_present(path: &Path) -> bool {
     !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-pub(crate) struct WorktreeLock {
+/// A worktree's in-use lock, held until it is dropped or released: see
+/// [`Repo::lock`].
+#[derive(Debug)]
+pub struct WorktreeLock {
     path: Option<PathBuf>,
 }
 
@@ -157,26 +160,11 @@ fn is_simgit_lock(contents: &str) -> bool {
     contents.starts_with("simgit:")
 }
 
-/// A Git lock's reason as a message suffix, empty when it was set without one.
-fn git_lock_reason(contents: &str) -> String {
-    match contents.trim() {
-        "" => String::new(),
-        reason => format!(" (reason: {reason})"),
-    }
-}
-
 /// The process id recorded in a lock file. Locks written before simgit
 /// recorded one have an unknown owner, and clearing those cannot be refused.
 pub(super) fn lock_owner_pid(contents: &str) -> Option<i32> {
     let rest = contents.split_once("(pid ")?.1;
     rest.split_once(')')?.0.trim().parse().ok()
-}
-
-pub(super) fn lock_owner_of(path: &Path) -> Option<i32> {
-    fs::read_to_string(path)
-        .ok()
-        .as_deref()
-        .and_then(lock_owner_pid)
 }
 
 /// True while `pid` still names a live process.
@@ -281,36 +269,18 @@ impl WorktreeLock {
         match linked {
             Ok(()) => Ok(Self { path: Some(path) }),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match fs::read_to_string(&path) {
-                    Ok(contents) if !is_simgit_lock(&contents) => bail!(
-                        "workspace is locked by Git{}: {}\n\
-                         release it with: git worktree unlock {}",
-                        git_lock_reason(&contents),
-                        target.display(),
-                        shell_quote(target)
-                    ),
-                    Err(error) if lock_present(&path) => {
-                        return Err(unreadable_lock(repo, &path, &error))
-                    }
-                    _ => {}
-                }
-                let owner = lock_owner_of(&path);
-                if let Some(pid) = owner.filter(|pid| !process_alive(*pid)) {
-                    bail!(
-                        "workspace is locked by a simgit process that is no longer running \
-                         (pid {pid}): {}\n\
-                         release the lock with: simgit unlock {}",
-                        target.display(),
-                        shell_quote(target)
-                    )
-                }
-                let owner = owner.map(|pid| format!(" (pid {pid})")).unwrap_or_default();
-                bail!(
-                    "workspace is already in use by a running command{owner}: {}\n\
-                     if nothing is running there, release it with: simgit unlock {}",
-                    target.display(),
-                    shell_quote(target)
-                )
+                // A lock released since the link failed is still refused, as
+                // one held by a command whose pid is unknown.
+                let holder = holder_at(repo, &path)?.unwrap_or(LockHolder::Simgit {
+                    pid: None,
+                    alive: false,
+                });
+                let refusal = Refusal::Locked {
+                    path: target.to_path_buf(),
+                    holder,
+                    unfinished: unfinished(&path),
+                };
+                Err(Refused::new(repo, refusal).at(Step::Lock).into())
             }
             Err(error) => {
                 Err(error).with_context(|| format!("lock workspace at {}", path.display()))
@@ -346,9 +316,11 @@ impl WorktreeLock {
         self.path.as_deref()
     }
 
-    pub(crate) fn release(mut self) -> Result<()> {
+    /// Release the lock, saying if it could not be removed. Dropping the
+    /// guard releases it too, but cannot report that.
+    pub fn release(mut self) -> crate::worktree::Result<()> {
         if let Some(path) = self.path.take() {
-            remove_file_if_present(&path)?;
+            remove_file_if_present(&path).map_err(crate::worktree::Error::new)?;
         }
         Ok(())
     }
@@ -357,11 +329,21 @@ impl WorktreeLock {
 impl Drop for WorktreeLock {
     fn drop(&mut self) {
         if let Some(path) = &self.path {
-            if let Err(error) = remove_file_if_present(path) {
-                eprintln!("could not unlock worktree: {error:#}");
-            }
+            // A lock left behind names this process, so `unlock` clears it
+            // once the process is gone.
+            let _ = remove_file_if_present(path);
         }
     }
+}
+
+/// Take `target`'s in-use lock, refusing a worktree that was never populated:
+/// the check comes after the lock, so no allocation can finish in between.
+pub(crate) fn lock_worktree(repo: &RepoContext, target: &Path) -> Result<WorktreeLock> {
+    let lock = WorktreeLock::acquire(repo, target)?;
+    if let Some(held) = lock.path() {
+        refuse_unfinished(repo, held, target)?;
+    }
+    Ok(lock)
 }
 
 /// The claim file for `key` under `.git/simgit/claims/<kind>/`, created on
@@ -479,7 +461,11 @@ impl BaselineBuildClaim {
             Ok(()) => {}
             // The wait has no bound: it lasts as long as the other build.
             Err(fs::TryLockError::WouldBlock) => {
-                eprintln!("waiting for another simgit to build the baseline for {commit}");
+                if let Some(notice) = super::NOTICE.get() {
+                    notice(&format!(
+                        "waiting for another simgit to build the baseline for {commit}"
+                    ));
+                }
                 file.lock().with_context(context)?;
             }
             Err(fs::TryLockError::Error(error)) => return Err(error).with_context(context),
@@ -620,6 +606,31 @@ pub struct Unlocked {
 }
 
 impl Repo {
+    /// Lock a worktree as in use, as `simgit run` does while its command
+    /// runs. Until the guard is dropped, `gc` skips the worktree and `remove`
+    /// refuses it. The lock names this process, so `unlock` refuses it while
+    /// the process runs and clears it once the process has died. A worktree
+    /// locked already, deleted by hand or never populated is refused.
+    pub fn lock(&self, worktree: &Path) -> crate::worktree::Result<WorktreeLock> {
+        (|| {
+            let repo = self.context();
+            if !worktree.is_absolute() {
+                bail!("the worktree path must be absolute: {}", worktree.display());
+            }
+            let target = Target::Path(worktree.to_path_buf());
+            match lookup_target(repo, &list_worktrees(repo)?, &target) {
+                TargetLookup::Found(target) => lock_worktree(repo, &target),
+                TargetLookup::Gone(target) => {
+                    bail!("the worktree was deleted by hand: {}", target.display())
+                }
+                TargetLookup::Stray(_) | TargetLookup::Absent(_) => {
+                    bail!("not a worktree of this repository: {}", worktree.display())
+                }
+            }
+        })()
+        .map_err(crate::worktree::Error::new)
+    }
+
     /// Clear a lock a simgit process left behind when it died. A lock whose
     /// process still runs, and Git's own lock, are refused. A target that is
     /// not locked, or no longer exists, is no error: `Unlocked` says so.
@@ -640,6 +651,7 @@ impl Repo {
 
 /// `unlock` for the CLI's reference: a path relative to where it runs, else a
 /// branch, or (`None`) the worktree it runs in.
+#[cfg(feature = "cli")]
 pub(crate) fn unlock_reference(repo: &Repo, reference: Option<&str>) -> Result<Unlocked> {
     let repo = repo.context();
     unlock_resolved(repo, lookup_worktree_target(repo, reference)?)
@@ -714,6 +726,13 @@ mod tests {
     use std::process::Command;
     use std::sync::{Arc, Barrier};
     use std::time::Duration;
+
+    fn lock_owner_of(path: &Path) -> Option<i32> {
+        fs::read_to_string(path)
+            .ok()
+            .as_deref()
+            .and_then(lock_owner_pid)
+    }
 
     #[test]
     fn unlock_clears_only_a_lock_a_dead_simgit_process_left() -> Result<()> {
@@ -882,11 +901,17 @@ mod tests {
 
         let refused = match WorktreeLock::acquire(&repo, &target) {
             Ok(_) => panic!("a second launcher acquired a lock this process holds"),
-            Err(error) => error.to_string(),
+            Err(error) => error,
         };
         assert!(
-            refused.contains(&format!("pid {self_pid}")) && refused.contains("simgit unlock"),
-            "a second launcher is not told who holds the lock: {refused}"
+            matches!(
+                crate::worktree::error::refusal_of(&refused),
+                Some(Refusal::Locked {
+                    holder: LockHolder::Simgit { pid: Some(pid), alive: true },
+                    ..
+                }) if *pid == self_pid
+            ),
+            "a second launcher is not told who holds the lock: {refused:?}"
         );
         lock.release()?;
         assert!(ensure_unlocked(&repo, &target).is_ok());
@@ -996,8 +1021,9 @@ mod tests {
                 }
                 (reads, ownerless)
             });
-            let acquired =
-                (0..100).try_for_each(|_| WorktreeLock::acquire(&repo, &target)?.release());
+            let acquired = (0..100).try_for_each(|_| -> Result<()> {
+                Ok(WorktreeLock::acquire(&repo, &target)?.release()?)
+            });
             done.store(true, Ordering::Relaxed);
             (acquired, reader.join().expect("reader thread"))
         });
@@ -1211,9 +1237,70 @@ mod tests {
     /// Each lock refusal is typed with its holder: a dead simgit process's lock
     /// says so, as does Git's own lock with its reason, and an unpopulated
     /// worktree offered for reuse is refused as unfinished.
+    /// `Repo::lock` is `run`'s in-use lock: while it is held, gc skips the
+    /// worktree, remove and a second lock refuse it naming this process, and
+    /// dropping the guard releases it.
+    #[test]
+    fn a_held_lock_keeps_gc_and_remove_away_until_dropped() -> Result<()> {
+        use crate::worktree::maintenance::{GcOptions, SkipReason};
+        use crate::worktree::{AddOptions, Checkout, NewBranch, RemoveOptions};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let mut options = AddOptions::new(Checkout::New(NewBranch::Named("held".into())));
+        options.path = Some(fixture.root.join("held"));
+        options.ephemeral = true;
+        let target = repo.add(&options)?.path;
+        let gc = GcOptions::new(std::time::Duration::ZERO);
+        let this = LockHolder::Simgit {
+            pid: Some(std::process::id() as i32),
+            alive: true,
+        };
+
+        let lock = repo.lock(&target)?;
+        assert_eq!(
+            repo.gc(&gc)?.skipped,
+            vec![(target.clone(), SkipReason::Locked)]
+        );
+        let removed = repo.remove(&Target::Path(target.clone()), &RemoveOptions::default());
+        let error = removed.err().context("removed a locked worktree")?;
+        assert!(
+            matches!(error.refusal(), Some(Refusal::Locked { holder, .. }) if holder == &this),
+            "{error:?}"
+        );
+        let again = repo
+            .lock(&target)
+            .err()
+            .context("locked a worktree twice")?;
+        assert!(
+            matches!(again.refusal(), Some(Refusal::Locked { holder, .. }) if holder == &this),
+            "{again:?}"
+        );
+        let listed = repo.list()?;
+        let held = listed.iter().find(|worktree| worktree.path == target);
+        let holder = held.and_then(|worktree| worktree.lock.as_ref()?.holder.clone());
+        assert_eq!(holder, Some(this));
+
+        drop(lock);
+        assert_eq!(repo.gc(&gc)?.reaped, vec![target]);
+        Ok(())
+    }
+
+    /// A relative path, and one that is not a worktree, are refused.
+    #[test]
+    fn lock_refuses_what_is_not_a_worktree() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        assert!(repo.lock(Path::new("relative")).is_err());
+        assert!(repo.lock(&fixture.root.join("nowhere")).is_err());
+        let stray = fixture.root.join("stray");
+        fs::create_dir(&stray)?;
+        assert!(repo.lock(&stray).is_err());
+        Ok(())
+    }
+
     #[test]
     fn lock_refusals_are_typed_with_their_holder() -> Result<()> {
-        use crate::worktree::error::{refusal_of, refused_of, LockHolder, Refusal, Step};
+        use crate::worktree::error::{refusal_of, LockHolder, Refusal};
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
         let base = resolve_commit(&repo, "HEAD")?;
@@ -1263,7 +1350,11 @@ mod tests {
             ),
             "{error:?}"
         );
-        assert_eq!(refused_of(&error).and_then(|r| r.step), Some(Step::Reuse));
+        #[cfg(feature = "cli")]
+        assert_eq!(
+            crate::worktree::error::refused_of(&error).and_then(|r| r.step),
+            Some(Step::Reuse)
+        );
         Ok(())
     }
 

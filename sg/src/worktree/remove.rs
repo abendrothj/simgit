@@ -7,10 +7,11 @@ use super::locks::{
 };
 use super::maintenance::{delete_local_branch, drop_branch_if_reached, holds_unreached_commits};
 use super::registry::{
-    admin_head, git_at_admin, list_worktrees, lookup_target, lookup_worktree_target_in,
-    registration_gone, short_branch, spec_is_path, worktree_dirty, AdminHead, TargetLookup,
-    WorktreeEntry,
+    admin_head, git_at_admin, list_worktrees, lookup_target, registration_gone, short_branch,
+    worktree_dirty, AdminHead, TargetLookup, WorktreeEntry,
 };
+#[cfg(feature = "cli")]
+use super::registry::{lookup_worktree_target_in, spec_is_path};
 use super::repo::{
     canonical_path, default_worktree_path, git_common_command, git_failure, git_output_at,
     git_output_common, git_path_output, run_command, run_git_at,
@@ -478,7 +479,7 @@ impl Repo {
 
 /// `remove_if_unchanged` for `found`, a linked worktree from a listing made
 /// before the branch claim: the hook finds its own by branch.
-pub(crate) fn remove_entry_if_unchanged(
+fn remove_entry_if_unchanged(
     repo: &RepoContext,
     found: &WorktreeEntry,
     origin: &BranchOrigin,
@@ -606,6 +607,7 @@ pub enum Kept {
 
 /// `remove` for the CLI's reference: a path relative to where it runs, else a
 /// branch, or (`None`) the worktree it runs in.
+#[cfg(feature = "cli")]
 pub(crate) fn remove_reference(
     repo: &Repo,
     reference: Option<&str>,
@@ -916,7 +918,7 @@ pub(super) fn remove_worktree_force(repo: &RepoContext, target: &Path) -> Result
 mod tests {
     use super::*;
     use crate::worktree::add::WorktreeKind;
-    use crate::worktree::error::{refusal_of, refused_of, Refusal, Step};
+    use crate::worktree::error::{refusal_of, Refusal};
     use crate::worktree::registry::{list_worktrees, worktree_admin_dir};
     use crate::worktree::repo::{discover_repo, resolve_commit, run_git_at};
     use crate::worktree::test_support::git;
@@ -1332,8 +1334,11 @@ mod tests {
             ),
             "{error:?}"
         );
-        let refused = refused_of(&error).expect("a refusal");
-        assert_eq!(refused.main_checkout, repo.main_worktree);
+        #[cfg(feature = "cli")]
+        assert_eq!(
+            crate::worktree::error::refused_of(&error).map(|refused| &refused.main_checkout),
+            Some(&repo.main_worktree)
+        );
         assert!(target.join("work.txt").is_file());
         Ok(())
     }
@@ -1426,7 +1431,11 @@ mod tests {
                 ),
                 "{error:?}"
             );
-            assert_eq!(refused_of(&error).and_then(|r| r.step), Some(Step::Remove));
+            #[cfg(feature = "cli")]
+            assert_eq!(
+                crate::worktree::error::refused_of(&error).and_then(|r| r.step),
+                Some(crate::worktree::Step::Remove)
+            );
         }
         assert!(detached.is_dir());
         assert_eq!(resolve_commit_at(&detached)?, head);
