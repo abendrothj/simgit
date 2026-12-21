@@ -437,7 +437,14 @@ fn create_reuses_its_branch_registered_elsewhere() {
     let elsewhere_arg = elsewhere.to_str().expect("utf-8 path");
     git(
         &fixture.repo,
-        &["worktree", "add", "-q", "-b", "simgit/s9", elsewhere_arg],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "room-agent/s9",
+            elsewhere_arg,
+        ],
     );
     let elsewhere = elsewhere.canonicalize().expect("canonical");
     let output = fixture.hook(&[], create_payload("s9", &fixture.repo));
