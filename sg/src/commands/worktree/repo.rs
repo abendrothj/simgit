@@ -493,8 +493,36 @@ pub(super) fn git_command_at(path: &Path) -> Result<Command> {
     Ok(command)
 }
 
+/// Git in the worktree at `path` itself. Without a `.git` there, Git would run
+/// in an enclosing repository instead, as in an overlay whose mount is gone.
+/// The ceiling also stops Git looking up when the `.git` found is no
+/// repository, or vanishes after this check. It is the resolved parent, as Git
+/// resolves its own directory; Git splits the list on `:`, so a parent whose
+/// path holds one sets no ceiling, as before.
+fn git_command_in_worktree(path: &Path) -> Result<Command> {
+    match path.join(".git").try_exists() {
+        Ok(true) => {
+            let mut command = git_command_at(path)?;
+            let resolved = match fs::canonicalize(path) {
+                Ok(resolved) => resolved,
+                Err(_) => absolute_path(path.to_path_buf())?,
+            };
+            if let Some(parent) = resolved.parent() {
+                command.env("GIT_CEILING_DIRECTORIES", parent);
+            }
+            Ok(command)
+        }
+        Ok(false) => bail!(
+            "{} is not a Git worktree: it has no .git. If it is an overlay worktree \
+             whose mount is gone, run `simgit repair` to mount it again",
+            path.display()
+        ),
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
 pub(super) fn run_git_at<const N: usize>(path: &Path, args: [&str; N]) -> Result<()> {
-    let mut command = git_command_at(path)?;
+    let mut command = git_command_in_worktree(path)?;
     command.args(args);
     run_command(&mut command, "git")
 }
@@ -510,7 +538,10 @@ pub(super) fn git_output_common<const N: usize>(
 }
 
 pub(super) fn git_output_at<const N: usize>(path: &Path, args: [&str; N]) -> Result<Output> {
-    git_command_at(path)?.args(args).output().context("run git")
+    git_command_in_worktree(path)?
+        .args(args)
+        .output()
+        .context("run git")
 }
 
 pub(super) fn run_command(command: &mut Command, description: &str) -> Result<()> {

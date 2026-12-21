@@ -525,3 +525,102 @@ fn an_undeterminable_lock_state_refuses_teardown() {
     assert!(stderr.contains("cannot tell whether"), "{stderr}");
     assert!(admin.join("HEAD").is_file());
 }
+
+/// After a reboot an overlay worktree's mount is gone and only its empty
+/// mountpoint is left, while its edits stay in the overlay's upper layer. Git
+/// run in that directory finds an enclosing repository instead: a clean one
+/// made the worktree look clean, so removal deleted the edits, and `--commit`
+/// committed the enclosing repository's changes.
+#[test]
+fn remove_keeps_an_unmounted_overlay_inside_a_clean_repository() {
+    let fixture = Fixture::new();
+    let (worktree, path, upper) = overlay_inside_the_source(&fixture);
+    fs::remove_dir_all(&worktree).unwrap();
+    fs::create_dir(&worktree).unwrap();
+
+    for args in [
+        &["remove", path.as_str()][..],
+        &["gc", "--older-than", "0s"][..],
+    ] {
+        let output = fixture.run(args);
+        assert!(
+            upper.join("README.md").is_file(),
+            "{args:?} deleted the edits"
+        );
+        assert!(worktree.is_dir(), "{args:?} removed the mountpoint");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if args[0] == "remove" {
+            assert!(!output.status.success(), "remove succeeded");
+            assert!(stderr.contains("simgit repair"), "{stderr}");
+        }
+    }
+
+    fs::write(fixture.repo.join("scratch.txt"), "the source's own work\n").unwrap();
+    let head = rev_parse(&fixture.repo, "HEAD");
+    let output = fixture.run(&["remove", &path, "--commit"]);
+    assert!(!output.status.success(), "remove --commit succeeded");
+    assert_eq!(
+        rev_parse(&fixture.repo, "HEAD"),
+        head,
+        "committed in the source"
+    );
+    let status = isolated("git")
+        .current_dir(&fixture.repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "?? scratch.txt\n");
+    assert!(
+        upper.join("README.md").is_file(),
+        "remove --commit deleted the edits"
+    );
+}
+
+/// A worktree inside the source repository, ignored there so the source stays
+/// clean, marked as an overlay whose upper layer holds an unstaged edit. It is
+/// not mounted: its directory still holds the checkout. Returns the worktree,
+/// its path as text, and the upper layer.
+fn overlay_inside_the_source(
+    fixture: &Fixture,
+) -> (std::path::PathBuf, String, std::path::PathBuf) {
+    fs::write(fixture.repo.join(".git/info/exclude"), ".worktrees/\n").unwrap();
+    let worktree = fixture.repo.join(".worktrees/overlay");
+    let path = worktree.display().to_string();
+    success(&fixture.run(&["add", "overlay", "--ephemeral", "--path", &path]));
+    let upper = fixture.repo.join(".git/simgit/overlays/saved/upper");
+    fs::create_dir_all(&upper).unwrap();
+    fs::write(upper.join("README.md"), "unstaged edit\n").unwrap();
+    let marker = serde_json::json!({
+        "overlay_dir": upper.parent().unwrap().display().to_string(),
+        "lower": null,
+    });
+    fs::write(
+        Path::new(&registration(fixture, &worktree)).join("simgit-overlay"),
+        marker.to_string(),
+    )
+    .unwrap();
+    (worktree, path, upper)
+}
+
+/// `status.showUntrackedFiles=no` hides new files from a plain `git status`;
+/// an overlay's teardown deletes its files itself, so it must still see them.
+#[test]
+fn remove_keeps_an_overlay_whose_only_change_is_a_new_file_git_status_hides() {
+    let fixture = Fixture::new();
+    let (worktree, path, _upper) = overlay_inside_the_source(&fixture);
+    git(
+        &fixture.repo,
+        &["config", "status.showUntrackedFiles", "no"],
+    );
+    fs::write(worktree.join("notes.txt"), "new work\n").unwrap();
+    for args in [
+        &["remove", path.as_str()][..],
+        &["gc", "--older-than", "0s"][..],
+    ] {
+        fixture.run(args);
+        assert!(
+            worktree.join("notes.txt").is_file(),
+            "{args:?} deleted the new file"
+        );
+    }
+}

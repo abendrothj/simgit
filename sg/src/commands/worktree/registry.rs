@@ -454,7 +454,12 @@ pub(super) fn stale_worktree_registrations(output: &[u8]) -> Vec<serde_json::Val
 }
 
 pub(super) fn worktree_dirty(worktree: &Path) -> Result<bool> {
-    let output = git_output_at(worktree, ["status", "--porcelain"])?;
+    // Untracked files count whatever `status.showUntrackedFiles` says: an
+    // overlay's teardown deletes them itself.
+    let output = git_output_at(
+        worktree,
+        ["status", "--porcelain", "--untracked-files=normal"],
+    )?;
     if !output.status.success() {
         return Err(git_failure("git status --porcelain", &output));
     }
@@ -471,6 +476,22 @@ mod tests {
     use crate::commands::worktree::Caller;
     use anyhow::Result;
     use std::fs;
+
+    /// Git run in a directory whose `.git` is no repository looks further up;
+    /// an enclosing repository must not answer for the worktree.
+    #[test]
+    fn worktree_dirty_never_asks_an_enclosing_repository() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let inside = fixture.repo.join("mountpoint");
+        fs::create_dir_all(inside.join(".git"))?;
+        fs::write(fixture.repo.join(".git/info/exclude"), "mountpoint/\n")?;
+        assert!(worktree_dirty(&inside).is_err());
+        // Reached through a symlink from elsewhere, Git still stops above it.
+        let link = fixture.root.join("link");
+        std::os::unix::fs::symlink(&inside, &link)?;
+        assert!(worktree_dirty(&link).is_err());
+        Ok(())
+    }
 
     #[test]
     fn registry_identifies_main_when_invoked_from_linked_worktree() -> Result<()> {
