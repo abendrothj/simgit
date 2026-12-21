@@ -525,3 +525,71 @@ fn an_undeterminable_lock_state_refuses_teardown() {
     assert!(stderr.contains("cannot tell whether"), "{stderr}");
     assert!(admin.join("HEAD").is_file());
 }
+
+/// After a reboot an overlay worktree's mount is gone and only its empty
+/// mountpoint is left, while its edits stay in the overlay's upper layer. Git
+/// run in that directory finds an enclosing repository instead: a clean one
+/// made the worktree look clean, so removal deleted the edits, and `--commit`
+/// committed the enclosing repository's changes.
+#[test]
+fn remove_keeps_an_unmounted_overlay_inside_a_clean_repository() {
+    let fixture = Fixture::new();
+    // Inside the source repository and ignored there, so the source stays clean.
+    fs::write(fixture.repo.join(".git/info/exclude"), ".worktrees/\n").unwrap();
+    let worktree = fixture.repo.join(".worktrees/overlay");
+    let path = worktree.display().to_string();
+    success(&fixture.run(&["add", "overlay", "--ephemeral", "--path", &path]));
+    // Stand in for the unmounted overlay: edits in the upper layer, and an
+    // empty mountpoint.
+    let upper = fixture.repo.join(".git/simgit/overlays/saved/upper");
+    fs::create_dir_all(&upper).unwrap();
+    fs::write(upper.join("README.md"), "unstaged edit\n").unwrap();
+    let marker = serde_json::json!({
+        "overlay_dir": upper.parent().unwrap().display().to_string(),
+        "lower": null,
+    });
+    fs::write(
+        Path::new(&registration(&fixture, &worktree)).join("simgit-overlay"),
+        marker.to_string(),
+    )
+    .unwrap();
+    fs::remove_dir_all(&worktree).unwrap();
+    fs::create_dir(&worktree).unwrap();
+
+    for args in [
+        &["remove", path.as_str()][..],
+        &["gc", "--older-than", "0s"][..],
+    ] {
+        let output = fixture.run(args);
+        assert!(
+            upper.join("README.md").is_file(),
+            "{args:?} deleted the edits"
+        );
+        assert!(worktree.is_dir(), "{args:?} removed the mountpoint");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if args[0] == "remove" {
+            assert!(!output.status.success(), "remove succeeded");
+            assert!(stderr.contains("simgit repair"), "{stderr}");
+        }
+    }
+
+    fs::write(fixture.repo.join("scratch.txt"), "the source's own work\n").unwrap();
+    let head = rev_parse(&fixture.repo, "HEAD");
+    let output = fixture.run(&["remove", &path, "--commit"]);
+    assert!(!output.status.success(), "remove --commit succeeded");
+    assert_eq!(
+        rev_parse(&fixture.repo, "HEAD"),
+        head,
+        "committed in the source"
+    );
+    let status = isolated("git")
+        .current_dir(&fixture.repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "?? scratch.txt\n");
+    assert!(
+        upper.join("README.md").is_file(),
+        "remove --commit deleted the edits"
+    );
+}

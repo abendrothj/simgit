@@ -548,7 +548,8 @@ branch with `git -C <path> branch <name>` and `gc` can then reap the worktree.
 A worktree on a branch is unaffected, since its commits stay on the branch.
 If Git cannot answer whether the commits are reached, the worktree is skipped
 as `status-failed`, as is one whose lock simgit cannot find to rule out and one
-whose uncommitted changes Git cannot list.
+whose uncommitted changes Git cannot list, such as an overlay worktree whose
+mount is gone; `remove` refuses that one too, until `repair` mounts it again.
 
 A worktree whose directory was deleted by hand is reaped by dropping its
 registration, and `--delete-branches` deletes its branch under the usual rule.

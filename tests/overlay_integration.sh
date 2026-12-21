@@ -134,6 +134,21 @@ if test -d "$wt"; then fail "worktree dir still present after remove"; fi
 if mount | grep -q "$wt"; then fail "overlay still mounted after remove"; fi
 if "$SG" --json list | grep -q agent-1; then fail "agent-1 still registered"; fi
 
+echo "== an unmounted overlay inside a clean repository keeps its edits =="
+# Git run in the empty mountpoint would find this repository and, with the
+# earlier stubs ignored too, call it clean.
+printf ".worktrees/\nfail-unmount/\n" >.git/info/exclude
+inside="$PWD/.worktrees/inside"
+"$SG" add inside-me --ephemeral --path "$inside" 2>/dev/null
+echo edit >"$inside/edit.txt"
+sync "$inside/edit.txt"
+unmount_and_wait "$inside"
+if "$SG" remove "$inside"; then fail "remove dropped an unmounted overlay"; fi
+"$SG" gc --older-than 0s
+"$SG" repair
+grep -qx edit "$inside/edit.txt" || fail "an unmounted overlay lost its edits"
+"$SG" remove "$inside" --discard-dirty --delete-branch
+
 echo "== gc reaps ephemeral overlay worktrees and unmounts them =="
 a="$("$SG" --json add gc-a --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
 b="$("$SG" --json add gc-b --ephemeral | sed -n 's/.*"worktree": "\(.*\)".*/\1/p')"
