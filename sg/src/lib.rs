@@ -86,8 +86,9 @@ mod worktree;
 
 pub use worktree::{
     doctor, AddOptions, Added, BaselineCache, BranchDeletion, BranchOrigin, Checkout, Claim,
-    Doctor, Error, Kept, Lock, LockHolder, Mode, NewBranch, Outcome, Refusal, RemoveOptions,
-    Removed, Repo, RepositoryReport, Result, ReuseOptions, StaleRegistration, Target, Unlocked,
+    Doctor, Error, GcOptions, GcReport, Kept, Lock, LockHolder, Mode, NewBranch, Outcome,
+    PruneOptions, PruneReport, Refusal, RemoveOptions, Removed, RepairReport, Repo,
+    RepositoryReport, Result, ReuseOptions, SkipReason, StaleRegistration, Target, Unlocked,
     Warning, Workspace, Worktree, WorktreeLock,
 };
 

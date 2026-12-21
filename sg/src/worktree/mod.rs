@@ -28,7 +28,7 @@ pub use doctor::{doctor, BaselineCache, Doctor, RepositoryReport, StaleRegistrat
 pub(crate) use error::Step;
 pub use error::{Claim, Error, LockHolder, Refusal, Result};
 pub use locks::{Unlocked, WorktreeLock};
-pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
+pub use maintenance::{GcOptions, GcReport, PruneOptions, PruneReport, RepairReport, SkipReason};
 pub use registry::{Lock, Worktree};
 pub use remove::{BranchDeletion, BranchOrigin, Kept, Outcome, RemoveOptions, Removed, Target};
 pub use reuse::{ReuseOptions, Workspace};

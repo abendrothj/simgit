@@ -1237,7 +1237,7 @@ mod tests {
     /// dropping the guard releases it.
     #[test]
     fn a_held_lock_keeps_gc_and_remove_away_until_dropped() -> Result<()> {
-        use crate::worktree::maintenance::{run_gc, WorktreeGc};
+        use crate::worktree::maintenance::{GcOptions, SkipReason};
         use crate::worktree::{AddOptions, Checkout, NewBranch, RemoveOptions};
         let fixture = Fixture::new()?;
         let repo = Repo::discover(&fixture.repo)?;
@@ -1245,10 +1245,7 @@ mod tests {
         options.path = Some(fixture.root.join("held"));
         options.ephemeral = true;
         let target = repo.add(&options)?.path;
-        let gc = WorktreeGc {
-            older_than: "0s".to_owned(),
-            ..Default::default()
-        };
+        let gc = GcOptions::new(std::time::Duration::ZERO);
         let this = LockHolder::Simgit {
             pid: Some(std::process::id() as i32),
             alive: true,
@@ -1256,8 +1253,8 @@ mod tests {
 
         let lock = repo.lock(&target)?;
         assert_eq!(
-            run_gc(repo.context(), &gc)?.skipped,
-            vec![(target.clone(), "locked")]
+            repo.gc(&gc)?.skipped,
+            vec![(target.clone(), SkipReason::Locked)]
         );
         let removed = repo.remove(&Target::Path(target.clone()), &RemoveOptions::default());
         let error = removed.err().context("removed a locked worktree")?;
@@ -1279,7 +1276,7 @@ mod tests {
         assert_eq!(holder, Some(this));
 
         drop(lock);
-        assert_eq!(run_gc(repo.context(), &gc)?.reaped, vec![target]);
+        assert_eq!(repo.gc(&gc)?.reaped, vec![target]);
         Ok(())
     }
 
