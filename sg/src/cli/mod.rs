@@ -7,8 +7,10 @@ mod launch;
 mod render;
 pub mod update;
 
+use crate::worktree::{emit, Repo};
 use clap::{Parser, Subcommand};
 use render::Wording;
+use serde_json::json;
 
 /// simgit — native copy-on-write Git worktrees.
 #[derive(Parser)]
@@ -123,6 +125,32 @@ fn format_error(links: &[String]) -> String {
     text
 }
 
+/// `simgit add`: create the worktree and print it.
+fn add(args: args::AddArgs, json: bool) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir()?;
+    let repo = Repo::discover(&cwd)?;
+    let added = repo.add(&args.options(&cwd))?;
+    for warning in &added.warnings {
+        eprintln!("{}", render::warning(warning));
+    }
+    if json {
+        let path = added.path.display().to_string();
+        emit(&json!({
+            "worktree": path,
+            "path": path,
+            "cleanup_token": path,
+            "branch": added.branch,
+            "base": added.base,
+            "mode": added.mode.label(),
+            "ephemeral": added.ephemeral,
+        }));
+    } else {
+        eprintln!("mode: {}", added.mode.label());
+        println!("{}", added.path.display());
+    }
+    Ok(())
+}
+
 /// Runs the command; a failure comes back as the diagnostic to print.
 fn run() -> std::result::Result<(), String> {
     restore_default_sigpipe();
@@ -157,7 +185,7 @@ fn run() -> std::result::Result<(), String> {
     );
     let result = match cli.command {
         Commands::Doctor => crate::worktree::doctor(json),
-        Commands::Add(args) => crate::worktree::add(args.into(), json),
+        Commands::Add(args) => add(args, json),
         Commands::List => crate::worktree::list(json),
         Commands::Remove(args) => crate::worktree::remove(args.into(), json),
         Commands::Run(args) => launch::run_in_worktree(args, json),

@@ -218,8 +218,6 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
     };
     let template = WorktreeAdd {
         branch: Some(branch),
-        detach: false,
-        attach: false,
         path: None,
         sparse: Vec::new(),
         base,
@@ -243,6 +241,9 @@ fn on_worktree_create(payload: &serde_json::Value) -> Result<()> {
         }
         Resolved::Created(created) => {
             release_allocation_lock(&repo, &created.target)?;
+            for warning in &created.warnings {
+                eprintln!("{}", super::render::warning(warning));
+            }
             eprintln!("mode: {}", created.mode.label());
             created.target
         }

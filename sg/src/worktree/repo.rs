@@ -351,7 +351,13 @@ pub(super) fn resolve_commit(repo: &RepoContext, base: &str) -> Result<String> {
 /// main working tree satisfies both. `SIMGIT_WORKTREE_ROOT` overrides it.
 pub(crate) fn default_worktree_path(repo: &RepoContext, branch: &str) -> Result<PathBuf> {
     let root = match std::env::var_os("SIMGIT_WORKTREE_ROOT") {
-        Some(root) if !root.is_empty() => PathBuf::from(root),
+        // A relative root names a directory from where simgit runs.
+        Some(root) if !root.is_empty() => std::path::absolute(&root).with_context(|| {
+            format!(
+                "resolve SIMGIT_WORKTREE_ROOT {}",
+                Path::new(&root).display()
+            )
+        })?,
         _ => match &repo.superproject {
             // `.modules` is never a branch's directory: Git refuses ref
             // components that start with `.`.

@@ -19,6 +19,7 @@ use crate::worktree::repo::{
     working_tree_at,
 };
 use crate::worktree::{overlay, shell_quote, RepoContext, Step, WorktreeAdd};
+use crate::worktree::{AddOptions, Checkout, NewBranch};
 use crate::{kill, signal};
 use anyhow::{bail, Context, Result};
 use clap::Args;
@@ -163,8 +164,32 @@ pub(super) fn resolve_registered(
         Some(1) => false,
         _ => return Err(git_failure("look up branch", &exists)),
     };
-    let created = create_worktree(repo, cwd, &WorktreeAdd { attach, ..template }, Some(claim))?;
-    Ok(Resolved::Created(created))
+    let checkout = match attach {
+        true => Checkout::Attach(branch),
+        false => Checkout::New(NewBranch::Named(branch)),
+    };
+    let options = creation_options(&template, checkout, cwd)?;
+    Ok(Resolved::Created(create_worktree(
+        repo,
+        &options,
+        Some(claim),
+    )?))
+}
+
+/// `template`'s settings as the options to create `checkout`, its path
+/// resolved against `cwd`.
+fn creation_options(template: &WorktreeAdd, checkout: Checkout, cwd: &Path) -> Result<AddOptions> {
+    if matches!(checkout, Checkout::Attach(_)) && template.base.is_some() {
+        bail!("--base cannot be used with an existing branch");
+    }
+    Ok(AddOptions {
+        checkout,
+        path: template.path.as_ref().map(|path| cwd.join(path)),
+        base: template.base.clone(),
+        sparse: template.sparse.clone(),
+        require_cow: template.require_cow,
+        ephemeral: template.ephemeral,
+    })
 }
 
 /// Create again the worktree `entry` names, which was deleted by hand: on its
@@ -187,30 +212,23 @@ fn reattach(
     // `run --persistent` removes the marker again once the lock is taken.
     let (ephemeral, sparse) =
         deleted_worktree_settings(repo, entry, template.sparse.is_empty()).with_context(refused)?;
-    let args = WorktreeAdd {
-        branch: entry
-            .branch
-            .as_deref()
-            .map(|reference| short_branch(reference).to_owned()),
-        detach: entry.branch.is_none(),
-        attach: entry.branch.is_some(),
-        path: Some(template.path.clone().unwrap_or_else(|| entry.path.clone())),
-        sparse: if template.sparse.is_empty() {
-            sparse
-        } else {
-            template.sparse.clone()
-        },
-        base: match entry.branch {
-            Some(_) => template.base.clone(),
-            None => entry.head.clone(),
-        },
-        require_cow: template.require_cow,
-        ephemeral: template.ephemeral || ephemeral,
+    let checkout = match &entry.branch {
+        Some(reference) => Checkout::Attach(short_branch(reference).to_owned()),
+        None => Checkout::Detached,
     };
     // Every error that can be known before the drop, so a refused command
     // changes nothing: arguments, the destination, and the populate mode.
+    let mut args = creation_options(template, checkout, cwd)?;
+    let target = canonical_path(&cwd.join(template.path.as_deref().unwrap_or(&entry.path)));
+    args.path = Some(target.clone());
+    if args.sparse.is_empty() {
+        args.sparse = sparse;
+    }
+    if entry.branch.is_none() {
+        args.base = entry.head.clone();
+    }
+    args.ephemeral |= ephemeral;
     check_creation_args(&args)?;
-    let target = canonical_path(&cwd.join(args.path.as_deref().unwrap_or(&entry.path)));
     if target != canonical_path(&entry.path) {
         refuse_occupied(repo, &target)?;
     }
@@ -225,7 +243,7 @@ fn reattach(
     // The marker and cone went with the registration and are not restored on a
     // failure here (restoring them would need the registration this just
     // dropped), so the error names them for the retry to pass again.
-    create_worktree(repo, cwd, &args, claim).with_context(|| {
+    create_worktree(repo, &args, claim).with_context(|| {
         let mut lost = Vec::new();
         if args.ephemeral {
             lost.push("--ephemeral".to_owned());
@@ -263,8 +281,6 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
     let repo = discover_repo(&cwd)?;
     let template = WorktreeAdd {
         branch: args.branch,
-        detach: false,
-        attach: false,
         path: args.path,
         sparse: args.sparse,
         base: args.base,
@@ -300,6 +316,9 @@ pub fn run_in_worktree(args: WorktreeRun, json: bool) -> Result<()> {
             (path, lock)
         }
         Resolved::Created(created) => {
+            for warning in &created.warnings {
+                eprintln!("{}", super::render::warning(warning));
+            }
             eprintln!("mode: {}", created.mode.label());
             let lock = WorktreeLock::take_over_allocation(&repo, &created.target)?;
             (created.target, lock)
@@ -621,8 +640,6 @@ mod tests {
         let repo = discover_repo(&fixture.repo)?;
         let template = |path: Option<PathBuf>| WorktreeAdd {
             branch: Some("rel/branch".to_owned()),
-            detach: false,
-            attach: false,
             path,
             sparse: Vec::new(),
             base: None,
@@ -631,12 +648,11 @@ mod tests {
         };
         let existing = fixture.root.join("rel-worktree");
         let claim = BranchClaim::acquire(&repo, "rel/branch")?;
-        let created = create_worktree(
-            &repo,
-            &fixture.root,
-            &template(Some(existing.clone())),
-            Some(claim),
-        )?;
+        let options = AddOptions {
+            path: Some(existing.clone()),
+            ..AddOptions::new(Checkout::New(NewBranch::Named("rel/branch".to_owned())))
+        };
+        let created = create_worktree(&repo, &options, Some(claim))?;
 
         // The process cwd is not fixture.root, so only `cwd` can resolve this.
         // Blocking: a child forked by a parallel test holds the first claim's

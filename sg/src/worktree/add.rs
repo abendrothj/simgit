@@ -1,6 +1,6 @@
 //! `add`: allocating a worktree and populating it.
 
-use super::error::{Refusal, Refused};
+use super::error::{Error, Refusal, Refused};
 use super::locks::{
     allocation_lock_reason, read_lock, remove_read_lock, worktree_lock_path, BranchClaim,
     PathClaim, RegistryLock,
@@ -9,46 +9,127 @@ use super::maintenance::delete_branch_unguarded;
 use super::registry::{mark_ephemeral, mark_mode, worktree_admin_dir, worktree_path_for_branch};
 use super::remove::{remove_worktree_force, teardown_worktree};
 use super::repo::{
-    canonical_path, default_worktree_path, discover_repo, enclosing_working_tree, git_command_at,
+    canonical_path, default_worktree_path, enclosing_working_tree, git_command_at,
     git_common_command, git_failure, git_output_at, git_output_common, git_path_output,
     resolve_commit, run_command, run_git_at, utf8_path,
 };
-use super::{cow, emit, index, overlay, shell_quote, Mode, RepoContext, WorktreeAdd};
+use super::{cow, index, overlay, shell_quote, Mode, Repo, RepoContext};
 use anyhow::{bail, Context, Result};
-use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use uuid::Uuid;
 
-pub fn add(mut args: WorktreeAdd, json: bool) -> Result<()> {
-    if !args.detach && args.branch.is_none() {
-        args.branch = Some(format!("agent/{}", Uuid::new_v4()));
-    }
-    let cwd = std::env::current_dir()?;
-    let repo = discover_repo(&cwd)?;
-    let created = create_worktree(&repo, &cwd, &args, None)?;
-    // Only now, with every marker written: until then gc and prune must see
-    // the worktree locked. Keep it last; see
-    // `create_worktree_writes_its_markers_before_releasing_the_lock`.
-    release_allocation_lock(&repo, &created.target)?;
+/// What a new worktree checks out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Checkout {
+    /// A new branch, created at the base.
+    New(NewBranch),
+    /// An existing branch at its current commit. Refused when it is missing or
+    /// already checked out: Git allows one worktree per branch.
+    Attach(String),
+    /// The base commit, on no branch.
+    Detached,
+}
 
-    if json {
-        let path = created.target.display().to_string();
-        emit(&json!({
-            "worktree": path,
-            "path": path,
-            "cleanup_token": path,
-            "branch": created.branch,
-            "base": created.base,
-            "mode": created.mode.label(),
-            "ephemeral": args.ephemeral,
-        }));
-    } else {
-        eprintln!("mode: {}", created.mode.label());
-        println!("{}", created.target.display());
+/// The name of a new branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum NewBranch {
+    /// A unique `agent/<uuid>`.
+    Generated,
+    /// This name, which must not be taken.
+    Named(String),
+}
+
+/// How to create a worktree; `AddOptions::new` gives the defaults.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct AddOptions {
+    pub checkout: Checkout,
+    /// The worktree directory, absolute; `None` puts it under the default root
+    /// beside the repository. It may exist only as an empty directory.
+    pub path: Option<PathBuf>,
+    /// The commit-ish a new branch or detached worktree starts at; `None` is
+    /// `HEAD`. Refused with `Checkout::Attach`.
+    pub base: Option<String>,
+    /// Directories to check out, as a cone-mode sparse checkout; empty is all.
+    pub sparse: Vec<String>,
+    /// Fail instead of falling back to a full checkout without copy-on-write.
+    pub require_cow: bool,
+    /// Let `gc` remove the worktree once it is idle and clean.
+    pub ephemeral: bool,
+}
+
+impl AddOptions {
+    pub fn new(checkout: Checkout) -> Self {
+        Self {
+            checkout,
+            path: None,
+            base: None,
+            sparse: Vec::new(),
+            require_cow: false,
+            ephemeral: false,
+        }
     }
-    Ok(())
+}
+
+/// The worktree `Repo::add` created.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Added {
+    /// The worktree directory, symlinks resolved.
+    pub path: PathBuf,
+    /// Its branch, `None` when detached.
+    pub branch: Option<String>,
+    /// The commit it was created at.
+    pub base: String,
+    pub mode: Mode,
+    pub ephemeral: bool,
+    pub warnings: Vec<Warning>,
+}
+
+/// Something about a new worktree its creator should know.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Warning {
+    /// The worktree lies inside the working tree of `repository`.
+    InsideRepository { path: PathBuf, repository: PathBuf },
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Warning::InsideRepository { path, repository } => write!(
+                f,
+                "{} is inside the repository at {}\n\
+                 it will show up as untracked clutter in git status and can be removed by git clean",
+                path.display(),
+                repository.display()
+            ),
+        }
+    }
+}
+
+impl Repo {
+    /// Create a worktree.
+    pub fn add(&self, options: &AddOptions) -> crate::worktree::Result<Added> {
+        let repo = self.context();
+        let created = create_worktree(repo, options, None).map_err(Error::new)?;
+        // Only now, with every marker written: until then gc and prune must
+        // see the worktree locked. Keep it last; see
+        // `create_worktree_writes_its_markers_before_releasing_the_lock`.
+        release_allocation_lock(repo, &created.target).map_err(Error::new)?;
+        Ok(Added {
+            path: created.target,
+            branch: created.branch,
+            base: created.base,
+            mode: created.mode,
+            ephemeral: options.ephemeral,
+            warnings: created.warnings,
+        })
+    }
 }
 
 pub(crate) struct CreatedWorktree {
@@ -56,6 +137,7 @@ pub(crate) struct CreatedWorktree {
     pub(crate) branch: Option<String>,
     pub(super) base: String,
     pub(crate) mode: Mode,
+    pub(crate) warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -65,28 +147,28 @@ pub(crate) enum WorktreeKind {
     Detached,
 }
 
-/// Create a worktree for `args`, resolving a relative `--path` against `cwd`.
-/// A `claim` the caller already holds on the branch is used as is; with
-/// `None`, one is acquired without waiting.
+/// Create a worktree for `options`. A `claim` the caller already holds on the
+/// branch is used as is; with `None`, one is acquired without waiting.
 ///
 /// The worktree is returned still under its allocation lock. The caller
 /// releases it with `release_allocation_lock`, or `run` takes it over with
 /// `WorktreeLock::take_over_allocation`, so gc never sees it unlocked first.
 pub(crate) fn create_worktree(
     repo: &RepoContext,
-    cwd: &Path,
-    args: &WorktreeAdd,
+    options: &AddOptions,
     claim: Option<BranchClaim>,
 ) -> Result<CreatedWorktree> {
-    check_creation_args(args)?;
-    let kind = if args.detach {
-        WorktreeKind::Detached
-    } else if args.attach {
-        WorktreeKind::ExistingBranch
-    } else {
-        WorktreeKind::NewBranch
+    check_creation_args(options)?;
+    let (kind, branch) = match &options.checkout {
+        Checkout::New(NewBranch::Generated) => (
+            WorktreeKind::NewBranch,
+            Some(format!("agent/{}", Uuid::new_v4())),
+        ),
+        Checkout::New(NewBranch::Named(name)) => (WorktreeKind::NewBranch, Some(name.clone())),
+        Checkout::Attach(name) => (WorktreeKind::ExistingBranch, Some(name.clone())),
+        Checkout::Detached => (WorktreeKind::Detached, None),
     };
-    let branch = args.branch.as_deref();
+    let branch = branch.as_deref();
     // Checked and registered under one claim, so two allocations can never
     // both find the branch free; see `BranchClaim`.
     let _branch_claim = match (claim, branch) {
@@ -96,33 +178,25 @@ pub(crate) fn create_worktree(
         }
         _ => None,
     };
-    if kind == WorktreeKind::NewBranch {
-        validate_new_branch(
-            repo,
-            branch.context("branch is required unless --detach is used")?,
-        )?;
-    } else if kind == WorktreeKind::ExistingBranch {
-        validate_existing_branch(repo, branch.context("existing worktree requires a branch")?)?;
+    match (kind, branch) {
+        (WorktreeKind::NewBranch, Some(name)) => validate_new_branch(repo, name)?,
+        (WorktreeKind::ExistingBranch, Some(name)) => validate_existing_branch(repo, name)?,
+        _ => {}
     }
     let reference = branch.map(|name| format!("refs/heads/{name}"));
-    let base = resolve_commit(
-        repo,
-        if kind == WorktreeKind::ExistingBranch {
-            reference
-                .as_deref()
-                .context("existing worktree requires a branch")?
-        } else {
-            args.base.as_deref().unwrap_or("HEAD")
-        },
-    )?;
+    // An attached branch starts where it is.
+    let base = match (kind, &reference) {
+        (WorktreeKind::ExistingBranch, Some(reference)) => reference.as_str(),
+        _ => options.base.as_deref().unwrap_or("HEAD"),
+    };
+    let base = resolve_commit(repo, base)?;
     let path_label = branch
         .map(str::to_owned)
         .unwrap_or_else(|| format!("detached-{}", Uuid::new_v4()));
-    let requested = args.path.clone();
-    let target = canonical_path(&cwd.join(match requested {
-        Some(path) => path,
+    let target = canonical_path(&match &options.path {
+        Some(path) => path.clone(),
         None => default_worktree_path(repo, &path_label)?,
-    }));
+    });
     utf8_path(&target)?;
 
     // One allocation at a time per destination. Two `add --path <same>` runs
@@ -138,9 +212,9 @@ pub(crate) fn create_worktree(
     }
 
     let target_parent = target.parent().context("worktree path has no parent")?;
-    let mode = select_populate_mode(repo, target_parent, args.require_cow)?;
+    let mode = select_populate_mode(repo, target_parent, options.require_cow)?;
 
-    let sparse = validate_sparse(&args.sparse)?;
+    let sparse = validate_sparse(&options.sparse)?;
     refuse_sparse_overlay(&sparse, mode)?;
 
     let branch_arg = branch.unwrap_or("");
@@ -158,7 +232,7 @@ pub(crate) fn create_worktree(
     // better than tearing down a good checkout over a marker file.
     let _ = mark_mode(&target, mode);
 
-    if args.ephemeral {
+    if options.ephemeral {
         if let Err(error) = mark_ephemeral(&target) {
             let mut error = error.context("mark worktree ephemeral");
             // Teardown refuses a locked worktree.
@@ -194,29 +268,27 @@ pub(crate) fn create_worktree(
             Err(unlock) => error.context(format!("{unlock:#}")),
         });
     }
-    warn_if_inside_repository(repo, &target);
+    let warnings = inside_repository(repo, &target).into_iter().collect();
 
     Ok(CreatedWorktree {
         target,
         branch: branch.map(str::to_owned),
         base,
         mode,
+        warnings,
     })
 }
 
-/// The checks of `args` that need nothing but the arguments, so a caller can
+/// The checks of `options` that need nothing but the options, so a caller can
 /// make them before it changes anything.
-pub(crate) fn check_creation_args(args: &WorktreeAdd) -> Result<()> {
-    if args.attach && args.detach {
-        bail!("cannot attach an existing branch with --detach");
+pub(crate) fn check_creation_args(options: &AddOptions) -> Result<()> {
+    if matches!(options.checkout, Checkout::Attach(_)) && options.base.is_some() {
+        bail!("a base applies only to a new branch or a detached worktree");
     }
-    if args.attach && args.base.is_some() {
-        bail!("--base cannot be used with an existing branch");
+    if let Some(path) = options.path.as_deref().filter(|path| !path.is_absolute()) {
+        bail!("the worktree path must be absolute: {}", path.display());
     }
-    if args.detach && args.branch.is_some() {
-        bail!("a branch cannot be combined with --detach");
-    }
-    validate_sparse(&args.sparse).map(drop)
+    validate_sparse(&options.sparse).map(drop)
 }
 
 pub(crate) fn refuse_sparse_overlay(sparse: &[String], mode: Mode) -> Result<()> {
@@ -904,18 +976,14 @@ fn directory_is_empty(path: &Path) -> bool {
 /// untracked content of the source tree, `git clean` can delete it, and
 /// builds and searches walk the tree twice. The path is the caller's choice,
 /// so this does not refuse it.
-fn warn_if_inside_repository(repo: &RepoContext, target: &Path) {
+fn inside_repository(repo: &RepoContext, target: &Path) -> Option<Warning> {
     let source = canonical_path(enclosing_working_tree(repo));
-    if !canonical_path(target).starts_with(&source) {
-        return;
-    }
-    eprintln!(
-        "warning: {} is inside the repository at {}\n\
-         it will show up as untracked clutter in git status and can be removed by git clean; \
-         pass --path outside the repository, or set SIMGIT_WORKTREE_ROOT",
-        target.display(),
-        source.display()
-    );
+    canonical_path(target)
+        .starts_with(&source)
+        .then(|| Warning::InsideRepository {
+            path: target.to_path_buf(),
+            repository: source,
+        })
 }
 
 fn ensure_clean(worktree: &Path) -> Result<()> {
@@ -968,18 +1036,188 @@ fn rollback_created_worktree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worktree::locks::{allocation_lock_reason, BranchClaim};
+    use crate::worktree::locks::{allocation_lock_reason, lock_state, BranchClaim};
+    use crate::worktree::registry::list_worktrees;
     use crate::worktree::remove::remove_worktree_force;
     use crate::worktree::repo::{
         discover_repo, git_common_command, git_output_common, git_path_output, resolve_commit,
         run_command,
     };
-    use crate::worktree::test_support::{add_cow_worktree, add_git_worktree, Fixture};
-    use crate::worktree::{cow, overlay, WorktreeAdd};
+    use crate::worktree::test_support::{
+        add_cow_worktree, add_git_worktree, branch_exists, git, Fixture,
+    };
+    use crate::worktree::{cow, overlay};
     use anyhow::{Context, Result};
     use std::fs;
     use std::path::PathBuf;
     use std::process::Command;
+
+    fn options_at(checkout: Checkout, path: PathBuf) -> AddOptions {
+        let mut options = AddOptions::new(checkout);
+        options.path = Some(path);
+        options
+    }
+
+    fn branch_of(worktree: &std::path::Path) -> Result<String> {
+        let output = git_output_at(worktree, ["branch", "--show-current"])?;
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    #[test]
+    fn add_returns_the_worktree_it_created_for_each_checkout() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let head = resolve_commit(repo.context(), "HEAD")?;
+        let add = |checkout, name: &str| repo.add(&options_at(checkout, fixture.root.join(name)));
+
+        let named = add(Checkout::New(NewBranch::Named("feat".into())), "feat")?;
+        assert_eq!(named.path, fixture.root.join("feat").canonicalize()?);
+        assert_eq!(named.branch.as_deref(), Some("feat"));
+        assert_eq!(named.base, head);
+        assert!(!named.ephemeral);
+        assert!(named.warnings.is_empty(), "{:?}", named.warnings);
+        assert_eq!(branch_of(&named.path)?, "feat");
+        // Released: gc and remove see an ordinary worktree.
+        assert_eq!(lock_state(repo.context(), &named.path), Some(false));
+
+        let generated = add(Checkout::New(NewBranch::Generated), "generated")?;
+        let branch = generated.branch.clone().context("a generated branch")?;
+        assert!(branch.starts_with("agent/"), "{branch}");
+        assert_eq!(branch_of(&generated.path)?, branch);
+
+        git(&fixture.repo, ["branch", "topic"])?;
+        let attached = add(Checkout::Attach("topic".into()), "topic")?;
+        assert_eq!(attached.branch.as_deref(), Some("topic"));
+        assert_eq!(branch_of(&attached.path)?, "topic");
+
+        let mut detached = options_at(Checkout::Detached, fixture.root.join("detached"));
+        detached.ephemeral = true;
+        let detached = repo.add(&detached)?;
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.base, head);
+        assert!(detached.ephemeral);
+        assert_eq!(branch_of(&detached.path)?, "");
+        Ok(())
+    }
+
+    #[test]
+    fn add_refuses_options_it_cannot_honour_and_creates_nothing() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let relative = options_at(
+            Checkout::New(NewBranch::Named("relative".into())),
+            PathBuf::from("relative/wt"),
+        );
+        let error = repo.add(&relative).unwrap_err();
+        assert!(error.to_string().contains("absolute"), "{error}");
+        assert!(!branch_exists(repo.context(), "relative")?);
+
+        git(&fixture.repo, ["branch", "topic"])?;
+        let target = fixture.root.join("topic");
+        let mut attach = options_at(Checkout::Attach("topic".into()), target.clone());
+        attach.base = Some("HEAD".into());
+        let error = repo.add(&attach).unwrap_err();
+        assert!(error.to_string().contains("base"), "{error}");
+        assert!(!target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn add_warns_of_a_worktree_inside_the_repository() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let inside = fixture.repo.join("inside");
+        let added = repo.add(&options_at(Checkout::Detached, inside.clone()))?;
+        assert_eq!(
+            added.warnings,
+            [Warning::InsideRepository {
+                path: inside.canonicalize()?,
+                repository: fixture.repo.canonicalize()?,
+            }]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_allocation_for_a_claimed_branch_fails_at_once() -> Result<()> {
+        use crate::worktree::error::{Claim, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = Repo::discover(&fixture.repo)?;
+        let options = options_at(
+            Checkout::New(NewBranch::Named("race".into())),
+            fixture.root.join("race"),
+        );
+        let claim = BranchClaim::acquire(repo.context(), "race")?;
+        let started = std::time::Instant::now();
+        let error = std::thread::scope(|scope| {
+            scope
+                .spawn(|| repo.add(&options))
+                .join()
+                .expect("the thread finishes")
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.refusal(),
+                Some(Refusal::ClaimHeld { what: Claim::Branch(branch) }) if branch == "race"
+            ),
+            "{error}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        drop(claim);
+        // Released, and nothing of the refused allocation holds it. Blocking:
+        // a child forked by a parallel test holds the claim's file until it
+        // execs, so a fail-fast acquire can lose that race.
+        drop(BranchClaim::acquire_blocking(repo.context(), "race")?);
+        assert!(!branch_exists(repo.context(), "race")?);
+        Ok(())
+    }
+
+    #[test]
+    fn two_threads_allocating_one_branch_create_one_worktree() -> Result<()> {
+        use crate::worktree::error::{Claim, Refusal};
+        let fixture = Fixture::new()?;
+        let repo = &Repo::discover(&fixture.repo)?;
+        let root = &fixture.root;
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = ["a", "b"]
+                .map(|name| {
+                    scope.spawn(move || {
+                        let checkout = Checkout::New(NewBranch::Named("race".into()));
+                        repo.add(&options_at(checkout, root.join(name)))
+                    })
+                })
+                .into();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().expect("the thread finishes"))
+                .collect()
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let refused = results
+            .iter()
+            .find_map(|result| result.as_ref().err())
+            .context("one refusal")?;
+        // The loser either finds the claim held or, if the winner finished
+        // first, the branch taken.
+        assert!(
+            matches!(
+                refused.refusal(),
+                Some(
+                    Refusal::ClaimHeld {
+                        what: Claim::Branch(_)
+                    } | Refusal::BranchExists { .. }
+                )
+            ),
+            "{refused}"
+        );
+        let on_branch = list_worktrees(repo.context())?
+            .into_iter()
+            .filter(|entry| entry.branch.as_deref() == Some("refs/heads/race"))
+            .count();
+        assert_eq!(on_branch, 1);
+        Ok(())
+    }
 
     #[test]
     fn destination_and_branch_refusals_are_typed() -> Result<()> {
@@ -1055,17 +1293,12 @@ mod tests {
     fn create_worktree_writes_its_markers_before_releasing_the_lock() -> Result<()> {
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
-        let args = WorktreeAdd {
-            branch: Some("agent/marked".to_owned()),
-            detach: false,
-            attach: false,
-            path: Some(fixture.root.join("marked")),
-            sparse: Vec::new(),
-            base: None,
-            require_cow: false,
-            ephemeral: true,
-        };
-        let created = create_worktree(&repo, &fixture.root, &args, None)?;
+        let mut args = options_at(
+            Checkout::New(NewBranch::Named("agent/marked".to_owned())),
+            fixture.root.join("marked"),
+        );
+        args.ephemeral = true;
+        let created = create_worktree(&repo, &args, None)?;
         let admin = overlay::admin_dir(&repo, &created.target).context("admin dir")?;
         assert!(admin.join("simgit-ephemeral").is_file());
         assert!(admin.join("simgit-mode").is_file());
@@ -1136,17 +1369,11 @@ mod tests {
         let fixture = Fixture::new()?;
         let repo = discover_repo(&fixture.repo)?;
         let claim = BranchClaim::acquire(&repo, "held/branch")?;
-        let args = WorktreeAdd {
-            branch: Some("held/branch".to_owned()),
-            detach: false,
-            attach: false,
-            path: Some(fixture.root.join("held")),
-            sparse: Vec::new(),
-            base: None,
-            require_cow: false,
-            ephemeral: false,
-        };
-        let created = create_worktree(&repo, &fixture.repo, &args, Some(claim))?;
+        let args = options_at(
+            Checkout::New(NewBranch::Named("held/branch".to_owned())),
+            fixture.root.join("held"),
+        );
+        let created = create_worktree(&repo, &args, Some(claim))?;
         assert_eq!(created.branch.as_deref(), Some("held/branch"));
         Ok(())
     }

@@ -3,7 +3,7 @@
 //! command for the user of a hook, whose worktrees lie outside the repository.
 
 use crate::worktree::error::Refused;
-use crate::worktree::{shell_quote, LockHolder, Refusal, Step};
+use crate::worktree::{shell_quote, Error, LockHolder, Refusal, Step, Warning};
 use std::path::Path;
 
 /// Whose user reads the error.
@@ -13,15 +13,31 @@ pub(crate) enum Wording {
     Hook,
 }
 
-/// Each link of `error`'s chain as text, a refusal worded for `wording`.
+/// Each link of `error`'s chain as text, a refusal worded for `wording`. A
+/// library `Error` the chain passed through is opened up, so its refusal is
+/// worded too.
 pub(crate) fn links(error: &anyhow::Error, wording: Wording) -> Vec<String> {
     error
         .chain()
-        .map(|cause| match cause.downcast_ref::<Refused>() {
-            Some(refused) => worded(refused, wording),
-            None => cause.to_string(),
+        .flat_map(|cause| {
+            if let Some(error) = cause.downcast_ref::<Error>() {
+                return links(error.inner(), wording);
+            }
+            vec![match cause.downcast_ref::<Refused>() {
+                Some(refused) => worded(refused, wording),
+                None => cause.to_string(),
+            }]
         })
         .collect()
+}
+
+/// `warning` as printed, with the way to avoid it.
+pub(crate) fn warning(warning: &Warning) -> String {
+    match warning {
+        Warning::InsideRepository { .. } => format!(
+            "warning: {warning}; pass --path outside the repository, or set SIMGIT_WORKTREE_ROOT"
+        ),
+    }
 }
 
 /// `simgit <arguments>` as a command that works from any directory: simgit

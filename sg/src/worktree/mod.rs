@@ -5,7 +5,7 @@
 //! same checkout by cloning an immutable cached baseline when the filesystem
 //! supports it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(crate) mod add;
 mod cow;
@@ -22,30 +22,24 @@ pub(crate) mod repo;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use add::add;
+pub use add::{AddOptions, Added, Checkout, NewBranch, Warning};
 pub use doctor::doctor;
 pub(crate) use error::Step;
-pub use error::{Claim, Error, LockHolder, Refusal};
+pub use error::{Claim, Error, LockHolder, Refusal, Result};
 pub use locks::{unlock, WorktreeUnlock};
 pub use maintenance::{gc, prune, repair, WorktreeGc, WorktreePrune};
 pub use registry::list;
 pub use remove::remove;
 
-pub struct WorktreeAdd {
-    /// Branch name to create (for example, feat/my-feature). When omitted,
-    /// creates a unique `agent/<uuid>` branch unless --detach is used. With
-    /// --attach, an existing branch to check out instead.
+/// What `run` and the hook ask for: the branch's worktree, reused or created
+/// with these settings. `Repo::reuse_or_add` replaces it.
+pub(crate) struct WorktreeAdd {
+    /// The branch, reused, attached or created; `None` lets `run` pick a
+    /// worktree.
     pub branch: Option<String>,
 
-    /// Create a detached worktree without creating or deleting a branch.
-    pub detach: bool,
-
-    /// Check out an existing branch at its current commit instead of creating
-    /// one. Refused when the branch is missing or already checked out.
-    pub attach: bool,
-
-    /// Worktree path. Defaults to a slug of the branch under
-    /// `../.simgit/<repo>/`.
+    /// Worktree path, relative to the directory `run` started in. Defaults to
+    /// a slug of the branch under `../.simgit/<repo>/`.
     pub path: Option<PathBuf>,
 
     /// Check out only these directories (Git cone-mode sparse checkout).
@@ -84,6 +78,26 @@ pub struct WorktreeRemove {
     pub delete_unmerged: bool,
 }
 
+/// A Git repository, found from a directory inside it: its main checkout, a
+/// linked worktree, or a submodule.
+#[derive(Debug)]
+pub struct Repo {
+    context: RepoContext,
+}
+
+impl Repo {
+    /// The repository `dir` is in.
+    pub fn discover(dir: &Path) -> Result<Repo> {
+        repo::discover_repo(dir)
+            .map(|context| Repo { context })
+            .map_err(Error::new)
+    }
+
+    pub(crate) fn context(&self) -> &RepoContext {
+        &self.context
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RepoContext {
     pub(super) top_level: PathBuf,
@@ -106,8 +120,10 @@ pub(super) struct Superproject {
     module_dir: String,
 }
 
+/// How a worktree's files were put there.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Mode {
+#[non_exhaustive]
+pub enum Mode {
     /// Per-file reflink clone (APFS `clonefile`, Linux reflink).
     CowClone,
     /// `fuse-overlayfs` mount — CoW on any Linux filesystem (incl. ext4).
@@ -138,7 +154,7 @@ pub(crate) fn shell_quote(text: impl AsRef<std::ffi::OsStr>) -> String {
     }
 }
 
-pub(super) fn emit(value: &serde_json::Value) {
+pub(crate) fn emit(value: &serde_json::Value) {
     println!(
         "{}",
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())

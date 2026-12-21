@@ -1,9 +1,11 @@
 //! The arguments of the commands whose work is in the library, and their
 //! conversion into its options.
 
-use crate::worktree::{WorktreeAdd, WorktreeGc, WorktreePrune, WorktreeRemove, WorktreeUnlock};
+use crate::worktree::{
+    AddOptions, Checkout, NewBranch, WorktreeGc, WorktreePrune, WorktreeRemove, WorktreeUnlock,
+};
 use clap::Args;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Args)]
 pub struct AddArgs {
@@ -44,17 +46,24 @@ pub struct AddArgs {
     pub ephemeral: bool,
 }
 
-impl From<AddArgs> for WorktreeAdd {
-    fn from(args: AddArgs) -> Self {
-        Self {
-            branch: args.branch,
-            detach: args.detach,
-            attach: args.attach,
-            path: args.path,
-            sparse: args.sparse,
-            base: args.base,
-            require_cow: args.require_cow,
-            ephemeral: args.ephemeral,
+impl AddArgs {
+    /// The options these arguments ask for, a relative `--path` resolved
+    /// against `cwd`. Clap has already refused `--attach` without a branch and
+    /// `--detach` with one.
+    pub(super) fn options(self, cwd: &Path) -> AddOptions {
+        let checkout = match (self.detach, self.attach, self.branch) {
+            (true, _, _) => Checkout::Detached,
+            (false, true, Some(branch)) => Checkout::Attach(branch),
+            (false, _, Some(branch)) => Checkout::New(NewBranch::Named(branch)),
+            (false, _, None) => Checkout::New(NewBranch::Generated),
+        };
+        AddOptions {
+            checkout,
+            path: self.path.map(|path| cwd.join(path)),
+            base: self.base,
+            sparse: self.sparse,
+            require_cow: self.require_cow,
+            ephemeral: self.ephemeral,
         }
     }
 }

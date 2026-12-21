@@ -60,7 +60,10 @@
 pub mod cli;
 mod worktree;
 
-pub use worktree::{Claim, Error, LockHolder, Refusal};
+pub use worktree::{
+    AddOptions, Added, Checkout, Claim, Error, LockHolder, Mode, NewBranch, Refusal, Repo, Result,
+    Warning,
+};
 
 #[cfg(feature = "cli")]
 pub use cli::run_cli;

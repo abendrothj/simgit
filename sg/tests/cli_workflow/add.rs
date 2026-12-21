@@ -2107,3 +2107,27 @@ fn lfs_skip_smudge_gets_its_own_baseline() {
         assert_eq!(oid.as_str().unwrap(), head, "{doctor}");
     }
 }
+
+#[test]
+fn add_resolves_a_relative_path_against_the_directory_it_runs_in() {
+    let fixture = Fixture::new();
+    let sub = fixture.repo.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+
+    let output = run_from(
+        &fixture,
+        &sub,
+        &[
+            "add",
+            "--json",
+            "--path",
+            "../../relative",
+            "agent/relative",
+        ],
+    );
+    success(&output);
+    let created: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let expected = fixture.root.canonicalize().unwrap().join("relative");
+    assert_eq!(created["path"], expected.to_str().unwrap());
+    assert!(expected.join(".git").is_file());
+}

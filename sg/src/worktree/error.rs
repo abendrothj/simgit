@@ -10,7 +10,19 @@ use std::path::PathBuf;
 /// An error from a simgit operation.
 pub struct Error(anyhow::Error);
 
+/// The result of a simgit operation.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
 impl Error {
+    pub(crate) fn new(error: anyhow::Error) -> Self {
+        Self(error)
+    }
+
+    /// The chain inside, for the CLI layer to word.
+    pub(crate) fn inner(&self) -> &anyhow::Error {
+        &self.0
+    }
+
     /// The refusal behind this error, if simgit refused rather than failed.
     pub fn refusal(&self) -> Option<&Refusal> {
         refusal_of(&self.0)
