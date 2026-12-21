@@ -358,17 +358,23 @@ fn list_records(repo: &RepoContext) -> Result<Vec<Record>> {
 
 /// Parse `git worktree list --porcelain -z`; the first record is the main one.
 fn parse_worktree_list(stdout: &[u8]) -> Vec<Record> {
-    let text = String::from_utf8_lossy(stdout);
+    use std::os::unix::ffi::OsStrExt;
     let mut records = Vec::new();
     let mut current: Option<Record> = None;
-    for line in text.split('\0') {
-        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+    for line in stdout.split(|&byte| byte == 0) {
+        let (key, raw) = match line.iter().position(|&byte| byte == b' ') {
+            Some(space) => (&line[..space], &line[space + 1..]),
+            None => (line, &b""[..]),
+        };
+        let key = String::from_utf8_lossy(key);
+        // Paths stay as Git wrote them: a lossy decode could make two one.
+        let value = String::from_utf8_lossy(raw);
         if key.is_empty() || key == "worktree" {
             records.extend(current.take());
         }
         if key == "worktree" {
             let entry = WorktreeEntry {
-                path: PathBuf::from(value),
+                path: PathBuf::from(std::ffi::OsStr::from_bytes(raw)),
                 head: None,
                 branch: None,
                 is_main: records.is_empty(),
@@ -384,12 +390,12 @@ fn parse_worktree_list(stdout: &[u8]) -> Vec<Record> {
         let Some(record) = current.as_mut() else {
             continue;
         };
-        match key {
-            "HEAD" => record.entry.head = Some(value.to_owned()),
-            "branch" => record.entry.branch = Some(value.to_owned()),
+        match key.as_ref() {
+            "HEAD" => record.entry.head = Some(value.into_owned()),
+            "branch" => record.entry.branch = Some(value.into_owned()),
             "bare" => record.bare = true,
-            "locked" => record.locked = Some(value.to_owned()),
-            "prunable" => record.prunable = Some(value.to_owned()),
+            "locked" => record.locked = Some(value.into_owned()),
+            "prunable" => record.prunable = Some(value.into_owned()),
             _ => {}
         }
     }
@@ -581,6 +587,20 @@ mod tests {
         let worktree = find(&gone);
         assert!(worktree.gone && worktree.prunable.is_some());
         Ok(())
+    }
+
+    /// Git registers paths as bytes: a lossy decode turns byte 0xff into the
+    /// replacement character, so two worktrees would come back as one path.
+    #[test]
+    fn worktree_paths_keep_bytes_that_are_not_utf8() {
+        let listing = b"worktree /main\0HEAD 1\0\0worktree /a\xff\0HEAD 2\0\0\
+                        worktree /a\xef\xbf\xbd\0HEAD 3\0\0";
+        let paths: Vec<_> = parse_worktree_list(listing)
+            .into_iter()
+            .map(|record| record.entry.path)
+            .collect();
+        assert_eq!(paths.len(), 3);
+        assert_ne!(paths[1], paths[2]);
     }
 
     #[test]
