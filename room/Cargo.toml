@@ -44,7 +44,7 @@ sha2.workspace        = true
 
 [dev-dependencies]
 # Signs test releases for `room update`.
-minisign = "0.10"
+minisign = "0.11"
 
 # cargo-binstall: fetch the prebuilt `room` and `simgit` binaries from GitHub
 # Releases. Archives are named room-<target>.tar.gz and contain both binaries.
